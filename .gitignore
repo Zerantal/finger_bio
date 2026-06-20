@@ -1,0 +1,41 @@
+# Build outputs
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.pyc
+__pycache__/
+
+# Local tool binaries
+tools/ft9201_probe
+tools/ft9201_nbis_eval
+
+# Local biometric data and generated outputs
+captures/
+*.raw
+*.rawimg
+*.pgm
+*.png
+*.gif
+*.csv.tmp
+
+# Local datasets and benchmark outputs
+fingerprint-datasets/
+benchmarks/
+results/
+
+# Proprietary/local firmware and driver material
+firmware/*.bin
+firmware/*.d52
+firmware/windows_drivers/
+
+# Python/venv/editor
+.venv/
+venv/
+.env
+.idea/
+.vscode/

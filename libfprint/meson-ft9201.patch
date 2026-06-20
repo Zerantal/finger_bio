@@ -1,0 +1,37 @@
+--- a/meson.build
++++ b/meson.build
+@@ -145,6 +145,7 @@ default_drivers = [
+     'fpcmoc',
+     'realtek',
+     'focaltech_moc',
++    'ft9201',
+ ]
+ 
+ spi_drivers = [
+@@ -171,6 +172,7 @@ endian_independent_drivers = virtual_drivers + [
+     'elanmoc',
+     'etes603',
+     'focaltech_moc',
++    'ft9201',
+     'nb1010',
+     'realtek',
+     'synaptics',
+@@ -213,6 +215,7 @@ driver_helper_mapping = {
+     'aes4000' : [ 'aeslib', 'aes3k' ],
+     'uru4000' : [ 'openssl' ],
+     'elanspi' : [ 'udev' ],
++    'ft9201' : [],
+     'virtual_image'          : [ 'virtual' ],
+     'virtual_device'         : [ 'virtual' ],
+     'virtual_device_storage' : [ 'virtual' ],
+--- a/libfprint/meson.build
++++ b/libfprint/meson.build
+@@ -154,6 +154,8 @@ driver_sources = {
+         [ 'drivers/realtek/realtek.c' ],
+     'focaltech_moc' :
+         [ 'drivers/focaltech_moc/focaltech_moc.c' ],
++    'ft9201' :
++        [ 'drivers/ft9201.c' ],
+ }
+ 
+ helper_sources = {
