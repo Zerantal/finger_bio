@@ -18,13 +18,26 @@ images are stored in this repository.
 
 ## Planned Order
 
-1. Port image types and RAW/PGM handling to `finger-bio-core`.
-2. Port local normalization, Gabor filtering, orientation, and coherence.
-3. Port keypoint and descriptor extraction.
-4. Port descriptor matching, RANSAC, overlap correlation, and graph logic.
-5. Recreate `mosaic-sim` and `mosaic-batch` in `finger-bio-cli`.
-6. Port the libusb probe to `ft9201-protocol` plus a USB transport crate/module.
-7. Compare Rust output against frozen fixtures at every stage.
+1. [x] Port image types and RAW/PGM handling to `finger-bio-core`.
+2. [ ] Port local normalization, Gabor filtering, orientation, and coherence.
+3. [ ] Port keypoint and descriptor extraction.
+4. [ ] Port descriptor matching, RANSAC, overlap correlation, and graph logic.
+5. [ ] Recreate `mosaic-sim` and `mosaic-batch` in `finger-bio-cli`.
+6. [ ] Port the libusb probe to `ft9201-protocol` plus a USB transport crate/module.
+7. [ ] Compare Rust output against frozen fixtures at every stage.
+
+## Image API
+
+`finger-bio-core::GrayImage` now provides:
+
+- validated owned 8-bit grayscale pixels;
+- headerless RAW decoding with explicit dimensions;
+- automatic RAW versus P2/P5 PGM detection;
+- PGM comments and non-255 maximum-value scaling;
+- binary P5 encoding and file output;
+- correct preservation of whitespace-valued first raster pixels.
+
+The implementation has no third-party dependencies.
 
 ## Compatibility Policy
 

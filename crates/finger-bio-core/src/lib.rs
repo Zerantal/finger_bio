@@ -1,8 +1,12 @@
 //! Core biometric image and matching algorithms.
 //!
 //! Migration step 1 intentionally contains only shared domain types and frozen
-//! compatibility constants. Algorithm ports will replace the Python reference
+//! compatibility constants. Algorithm ports replace the Python reference
 //! implementation incrementally while preserving the fixture behavior.
+
+pub mod image;
+
+pub use image::{GrayImage, ImageError};
 
 /// Dimensions of an 8-bit grayscale fingerprint image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,6 +19,11 @@ impl ImageDimensions {
     #[must_use]
     pub const fn pixel_count(self) -> usize {
         self.width * self.height
+    }
+
+    #[must_use]
+    pub const fn checked_pixel_count(self) -> Option<usize> {
+        self.width.checked_mul(self.height)
     }
 }
 
