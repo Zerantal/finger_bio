@@ -19,7 +19,7 @@ images are stored in this repository.
 ## Planned Order
 
 1. [x] Port image types and RAW/PGM handling to `finger-bio-core`.
-2. [ ] Port local normalization, Gabor filtering, orientation, and coherence.
+2. [x] Port local normalization, Gabor filtering, orientation, and coherence.
 3. [ ] Port keypoint and descriptor extraction.
 4. [ ] Port descriptor matching, RANSAC, overlap correlation, and graph logic.
 5. [ ] Recreate `mosaic-sim` and `mosaic-batch` in `finger-bio-cli`.
@@ -38,6 +38,40 @@ images are stored in this repository.
 - correct preservation of whitespace-valued first raster pixels.
 
 The implementation has no third-party dependencies.
+
+## Preprocessing API
+
+`finger-bio-core::preprocess` now provides dependency-free Rust ports of:
+
+- robust contrast stretching and local mean normalization;
+- local mean/variance standardization;
+- unsharp and high-pass filtering;
+- Sobel gradient fields;
+- structure-tensor ridge orientation and coherence;
+- normalized Gabor kernel generation and edge-clamped convolution;
+- strongest-response orientation Gabor banks.
+
+A deterministic synthetic 64x80 test image is checked against frozen Python
+reference checksums for standardization, orientation, coherence, and Gabor
+outputs.
+
+## Differential Harness
+
+Run the Python and Rust preprocessing implementations against the same RAW or
+PGM image with:
+
+```sh
+cargo run -p finger-bio-cli --bin preprocess-diff -- \
+  /path/to/input.raw /tmp/finger-bio-preprocess-reference 64 80
+```
+
+The command retains Python reference intermediates in the output directory and
+compares input, standardization, Sobel gradients, axial orientation, coherence,
+orientation/coherence visualizations, and Gabor output. Quantized images require
+exact equality; floating-point fields use a `1e-10` tolerance.
+
+The Python exporter is intentionally temporary reference infrastructure. It is
+not part of the target Rust runtime.
 
 ## Compatibility Policy
 

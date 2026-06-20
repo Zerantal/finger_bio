@@ -1,0 +1,24 @@
+schema_version = 1
+implementation = "python_reference"
+fixture = "procedural_64x80"
+width = 64
+height = 80
+pixel_formula = "(x*31 + y*17 + x*y*3 + (x*x + y*y)*5) % 256"
+checksum = "FNV-1a-64"
+
+[parameters]
+standardize_radius = 7
+standardize_target_stddev = 48.0
+orientation_radius = 5
+gabor_orientations = 8
+gabor_wavelength = 8.0
+gabor_sigma = 3.2
+gabor_gamma = 0.55
+gabor_response_scale = 3.0
+
+[expected]
+input = "e61ab1b6a6c447a5"
+standardized = "316675aa5f61ccbe"
+orientation_gray = "3c421158c6485876"
+coherence_gray = "fc2bf615fbaeadcf"
+gabor = "2fcfd634f6c40131"

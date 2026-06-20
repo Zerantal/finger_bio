@@ -16,3 +16,4 @@ seed. Runtime values are informational and are not correctness assertions.
 - `fvc2002-db3b-provisional/`: 10 identities x 3 seeds before cycle promotion.
 - `cycle-promotion/`: targeted and 2 x 2 smoke results after provisional cycle
   promotion was implemented.
+- `preprocessing/`: procedural 64x80 image and Python-reference output checksums.

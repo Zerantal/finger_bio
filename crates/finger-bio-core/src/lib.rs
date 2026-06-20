@@ -5,8 +5,12 @@
 //! implementation incrementally while preserving the fixture behavior.
 
 pub mod image;
+pub mod preprocess;
 
 pub use image::{GrayImage, ImageError};
+pub use preprocess::{
+    GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,
+};
 
 /// Dimensions of an 8-bit grayscale fingerprint image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -134,6 +134,11 @@ impl GrayImage {
         self.pixels
     }
 
+    pub(crate) fn from_validated_pixels(dimensions: ImageDimensions, pixels: Vec<u8>) -> Self {
+        debug_assert_eq!(dimensions.checked_pixel_count(), Some(pixels.len()));
+        Self { dimensions, pixels }
+    }
+
     #[must_use]
     pub fn to_pgm_bytes(&self) -> Vec<u8> {
         let header = format!("P5\n{} {}\n255\n", self.width(), self.height());

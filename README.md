@@ -41,6 +41,13 @@ cargo run -p finger-bio-cli
 The Python tools remain temporarily as the compatibility reference. See
 `docs/Migration.md` and `fixtures/compatibility/`.
 
+Run a Python-versus-Rust preprocessing comparison with:
+
+```sh
+cargo run -p finger-bio-cli --bin preprocess-diff -- \
+  /path/to/input.raw /tmp/finger-bio-preprocess-reference 64 80
+```
+
 ## Quick Start
 
 Build the libusb probe tool:
