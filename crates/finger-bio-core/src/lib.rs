@@ -4,9 +4,14 @@
 //! compatibility constants. Algorithm ports replace the Python reference
 //! implementation incrementally while preserving the fixture behavior.
 
+pub mod features;
 pub mod image;
 pub mod preprocess;
 
+pub use features::{
+    BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
+    extract_features,
+};
 pub use image::{GrayImage, ImageError};
 pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,

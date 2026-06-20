@@ -41,7 +41,7 @@ cargo run -p finger-bio-cli
 The Python tools remain temporarily as the compatibility reference. See
 `docs/Migration.md` and `fixtures/compatibility/`.
 
-Run a Python-versus-Rust preprocessing comparison with:
+Run a Python-versus-Rust preprocessing and feature extraction comparison with:
 
 ```sh
 cargo run -p finger-bio-cli --bin preprocess-diff -- \

@@ -9,10 +9,13 @@ use finger_bio_core::preprocess::{
     gabor_bank_default, local_standardize_default, orientation_and_coherence_default,
     sobel_gradients,
 };
-use finger_bio_core::{GrayImage, ImageDimensions};
+use finger_bio_core::{
+    DescriptorMode, Feature, FeatureConfig, GrayImage, ImageDimensions, extract_features,
+};
 
 const FLOAT_TOLERANCE: f64 = 1.0e-10;
 
+#[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.len() < 2 || arguments.len() > 4 {
@@ -102,13 +105,33 @@ fn main() -> Result<(), Box<dyn Error>> {
         gabor.pixels(),
         &fs::read(output_dir.join("gabor.raw"))?,
     );
+    for (name, descriptor_mode) in [
+        ("random", DescriptorMode::Random),
+        ("context", DescriptorMode::Context),
+        ("hybrid", DescriptorMode::Hybrid),
+        ("profile", DescriptorMode::Profile),
+    ] {
+        let extraction = extract_features(
+            &image,
+            FeatureConfig {
+                max_features: 64,
+                descriptor_mode,
+                ..FeatureConfig::default()
+            },
+        )?;
+        passed &= compare_features(
+            &format!("features-{name}"),
+            &extraction.features,
+            &read_reference_features(&output_dir.join(format!("features-{name}.tsv")))?,
+        );
+    }
 
     println!();
     println!("Python reference artifacts: {}", output_dir.display());
     if !passed {
-        return Err("preprocessing differential comparison failed".into());
+        return Err("preprocessing and feature differential comparison failed".into());
     }
-    println!("All preprocessing stages are compatible.");
+    println!("All preprocessing and feature extraction stages are compatible.");
     Ok(())
 }
 
@@ -269,4 +292,112 @@ fn compare_floats(
 
 fn axial_angle_difference(left: f64, right: f64) -> f64 {
     ((left - right + PI / 2.0).rem_euclid(PI) - PI / 2.0).abs()
+}
+
+#[derive(Debug)]
+struct ReferenceFeature {
+    x: usize,
+    y: usize,
+    angle: f64,
+    response: f64,
+    coherence: f64,
+    descriptor: String,
+    descriptor_ones: usize,
+    descriptor_balance: f64,
+    patch_stddev: f64,
+    spectral: Vec<f64>,
+}
+
+fn read_reference_features(path: &Path) -> Result<Vec<ReferenceFeature>, Box<dyn Error>> {
+    fs::read_to_string(path)?
+        .lines()
+        .enumerate()
+        .map(|(line_index, line)| {
+            let columns: Vec<_> = line.split('\t').collect();
+            if columns.len() != 10 {
+                return Err(format!(
+                    "{}:{}: expected 10 feature columns, found {}",
+                    path.display(),
+                    line_index + 1,
+                    columns.len()
+                )
+                .into());
+            }
+            let spectral = if columns[9].is_empty() {
+                Vec::new()
+            } else {
+                columns[9]
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<Vec<f64>, _>>()?
+            };
+            Ok(ReferenceFeature {
+                x: columns[0].parse()?,
+                y: columns[1].parse()?,
+                angle: columns[2].parse()?,
+                response: columns[3].parse()?,
+                coherence: columns[4].parse()?,
+                descriptor: columns[5].to_owned(),
+                descriptor_ones: columns[6].parse()?,
+                descriptor_balance: columns[7].parse()?,
+                patch_stddev: columns[8].parse()?,
+                spectral,
+            })
+        })
+        .collect()
+}
+
+fn compare_features(stage: &str, actual: &[Feature], expected: &[ReferenceFeature]) -> bool {
+    if actual.len() != expected.len() {
+        println!(
+            "{stage:<28}  FAILED         feature count {} != {}",
+            actual.len(),
+            expected.len()
+        );
+        return false;
+    }
+    let mut structural_mismatches = 0_usize;
+    let mut float_violations = 0_usize;
+    let mut maximum_difference = 0.0_f64;
+    for (feature, reference) in actual.iter().zip(expected) {
+        if feature.x != reference.x
+            || feature.y != reference.y
+            || feature.descriptor.to_hex() != reference.descriptor
+            || feature.descriptor.count_ones() != reference.descriptor_ones
+            || feature.spectral.len() != reference.spectral.len()
+        {
+            structural_mismatches += 1;
+        }
+        let scalar_differences = [
+            axial_angle_difference(feature.angle, reference.angle),
+            (feature.response - reference.response).abs(),
+            (feature.coherence - reference.coherence).abs(),
+            (feature.descriptor.balance() - reference.descriptor_balance).abs(),
+            (feature.patch_stddev - reference.patch_stddev).abs(),
+        ];
+        for difference in scalar_differences.into_iter().chain(
+            feature
+                .spectral
+                .iter()
+                .zip(&reference.spectral)
+                .map(|(left, right)| (left - right).abs()),
+        ) {
+            maximum_difference = maximum_difference.max(difference);
+            if difference > FLOAT_TOLERANCE {
+                float_violations += 1;
+            }
+        }
+    }
+    if structural_mismatches == 0 && float_violations == 0 {
+        println!(
+            "{stage:<28}  compatible     {} features; max={maximum_difference:.3e}",
+            actual.len()
+        );
+        true
+    } else {
+        println!(
+            "{stage:<28}  FAILED         structural={structural_mismatches}; float violations={float_violations}; max={maximum_difference:.3e}"
+        );
+        false
+    }
 }

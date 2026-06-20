@@ -1,0 +1,850 @@
+//! Rotation-aware keypoint and local descriptor extraction.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+
+use std::cmp::Ordering;
+use std::error::Error;
+use std::f64::consts::PI;
+use std::fmt;
+use std::sync::OnceLock;
+
+use crate::GrayImage;
+use crate::preprocess::{
+    PreprocessError, gabor_bank_default, local_standardize_default,
+    orientation_and_coherence_default, sobel_gradients,
+};
+
+const PATCH_RADIUS: isize = 8;
+const PATCH_SIDE: usize = 17;
+const DESCRIPTOR_BITS: usize = 256;
+const SPECTRAL_COEFFICIENTS: usize = 5;
+
+/// The local binary descriptor construction strategy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DescriptorMode {
+    /// Deterministic, spatially separated pixel-pair comparisons.
+    #[default]
+    Random,
+    /// Random descriptor followed by an 80-bit neighborhood descriptor.
+    Context,
+    /// Random comparisons combined with cell intensity and gradient profiles.
+    Hybrid,
+    /// Cell intensity and gradient profiles, filled with random comparisons.
+    Profile,
+}
+
+/// Keypoint and descriptor extraction parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeatureConfig {
+    pub max_features: usize,
+    pub min_response_percentile: f64,
+    pub min_coherence: f64,
+    pub border: usize,
+    pub nonmax_radius: usize,
+    pub descriptor_mode: DescriptorMode,
+}
+
+impl Default for FeatureConfig {
+    fn default() -> Self {
+        Self {
+            max_features: 32,
+            min_response_percentile: 75.0,
+            min_coherence: 0.18,
+            border: 10,
+            nonmax_radius: 4,
+            descriptor_mode: DescriptorMode::Random,
+        }
+    }
+}
+
+/// A packed binary descriptor, with the first comparison in the high bit.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct BinaryDescriptor {
+    bytes: Vec<u8>,
+    bit_len: usize,
+}
+
+impl BinaryDescriptor {
+    fn from_bits(bits: &[bool]) -> Self {
+        let mut bytes = vec![0_u8; bits.len().div_ceil(8)];
+        for (index, bit) in bits.iter().enumerate() {
+            if *bit {
+                bytes[index / 8] |= 1 << (7 - index % 8);
+            }
+        }
+        Self {
+            bytes,
+            bit_len: bits.len(),
+        }
+    }
+
+    fn append(&mut self, other: &Self) {
+        if self.bit_len % 8 == 0 {
+            self.bytes.extend_from_slice(&other.bytes);
+            self.bit_len += other.bit_len;
+            return;
+        }
+        let mut bits = self.bits();
+        bits.extend(other.bits());
+        *self = Self::from_bits(&bits);
+    }
+
+    fn bits(&self) -> Vec<bool> {
+        (0..self.bit_len)
+            .map(|index| self.bytes[index / 8] & (1 << (7 - index % 8)) != 0)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[must_use]
+    pub const fn bit_len(&self) -> usize {
+        self.bit_len
+    }
+
+    #[must_use]
+    pub fn count_ones(&self) -> usize {
+        self.bits().into_iter().filter(|bit| *bit).count()
+    }
+
+    #[must_use]
+    pub fn balance(&self) -> f64 {
+        if self.bit_len == 0 {
+            return 0.0;
+        }
+        let ratio = self.count_ones() as f64 / self.bit_len as f64;
+        ratio.min(1.0 - ratio) * 2.0
+    }
+
+    #[must_use]
+    pub fn to_hex(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let nibble_count = self.bit_len.div_ceil(4);
+        let mut output = String::with_capacity(nibble_count);
+        for nibble_index in 0..nibble_count {
+            let mut nibble = 0_u8;
+            for bit_offset in 0..4 {
+                let bit_index = nibble_index * 4 + bit_offset;
+                if bit_index < self.bit_len
+                    && self.bytes[bit_index / 8] & (1 << (7 - bit_index % 8)) != 0
+                {
+                    nibble |= 1 << (3 - bit_offset);
+                }
+            }
+            output.push(char::from(HEX[usize::from(nibble)]));
+        }
+        output
+    }
+}
+
+/// A detected ridge keypoint and its rotation-aware descriptors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Feature {
+    pub x: usize,
+    pub y: usize,
+    pub angle: f64,
+    pub response: f64,
+    pub coherence: f64,
+    pub descriptor: BinaryDescriptor,
+    pub patch_stddev: f64,
+    pub spectral: Vec<f64>,
+}
+
+/// Feature extraction output and reusable intermediate maps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureExtraction {
+    pub features: Vec<Feature>,
+    pub normalized: GrayImage,
+    pub gabor: GrayImage,
+    pub response: Vec<f64>,
+}
+
+/// Invalid feature extraction configuration or preprocessing failure.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureError {
+    InvalidConfig(&'static str),
+    Preprocess(PreprocessError),
+}
+
+impl fmt::Display for FeatureError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfig(message) => {
+                write!(formatter, "invalid feature configuration: {message}")
+            }
+            Self::Preprocess(error) => write!(formatter, "feature preprocessing failed: {error}"),
+        }
+    }
+}
+
+impl Error for FeatureError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Preprocess(error) => Some(error),
+            Self::InvalidConfig(_) => None,
+        }
+    }
+}
+
+impl From<PreprocessError> for FeatureError {
+    fn from(value: PreprocessError) -> Self {
+        Self::Preprocess(value)
+    }
+}
+
+/// Extract keypoints and rotation-aware local descriptors.
+///
+/// # Errors
+///
+/// Returns [`FeatureError`] when configuration values are invalid or Gabor
+/// preprocessing fails.
+pub fn extract_features(
+    image: &GrayImage,
+    config: FeatureConfig,
+) -> Result<FeatureExtraction, FeatureError> {
+    validate_config(image, config)?;
+    let normalized = local_standardize_default(image);
+    let gabor = gabor_bank_default(image)?;
+    let orientation = orientation_and_coherence_default(&normalized);
+    let response = sobel_magnitude(&gabor);
+    let candidates = nonmax_keypoints(
+        image.width(),
+        image.height(),
+        &response,
+        orientation.coherence(),
+        config,
+    );
+
+    let mut features = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let index = candidate.y * image.width() + candidate.x;
+        let angle = orientation.orientations()[index];
+        let (descriptor, patch_stddev) = canonical_descriptor(
+            &gabor,
+            candidate.x,
+            candidate.y,
+            angle,
+            config.descriptor_mode,
+        );
+        let spectral_patch = sample_oriented_patch(&gabor, candidate.x, candidate.y, angle);
+        features.push(Feature {
+            x: candidate.x,
+            y: candidate.y,
+            angle,
+            response: candidate.score,
+            coherence: orientation.coherence()[index],
+            descriptor,
+            patch_stddev,
+            spectral: spectral_descriptor_from_patch(&spectral_patch),
+        });
+    }
+
+    if config.descriptor_mode == DescriptorMode::Context {
+        append_context_descriptors(&mut features);
+    }
+
+    Ok(FeatureExtraction {
+        features,
+        normalized,
+        gabor,
+        response,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Candidate {
+    score: f64,
+    x: usize,
+    y: usize,
+}
+
+fn validate_config(image: &GrayImage, config: FeatureConfig) -> Result<(), FeatureError> {
+    if config.max_features == 0 {
+        return Err(FeatureError::InvalidConfig("max_features must be positive"));
+    }
+    if !config.min_response_percentile.is_finite()
+        || !(0.0..=100.0).contains(&config.min_response_percentile)
+    {
+        return Err(FeatureError::InvalidConfig(
+            "min_response_percentile must be between 0 and 100",
+        ));
+    }
+    if !config.min_coherence.is_finite() || !(0.0..=1.0).contains(&config.min_coherence) {
+        return Err(FeatureError::InvalidConfig(
+            "min_coherence must be between 0 and 1",
+        ));
+    }
+    if config.border * 2 >= image.width() || config.border * 2 >= image.height() {
+        return Err(FeatureError::InvalidConfig(
+            "border must leave a non-empty image interior",
+        ));
+    }
+    if config.nonmax_radius == 0 {
+        return Err(FeatureError::InvalidConfig(
+            "nonmax_radius must be positive",
+        ));
+    }
+    Ok(())
+}
+
+fn sobel_magnitude(image: &GrayImage) -> Vec<f64> {
+    let gradients = sobel_gradients(image);
+    gradients
+        .horizontal()
+        .iter()
+        .zip(gradients.vertical())
+        .map(|(horizontal, vertical)| (horizontal * horizontal + vertical * vertical).sqrt())
+        .collect()
+}
+
+fn nonmax_keypoints(
+    width: usize,
+    height: usize,
+    response: &[f64],
+    coherence: &[f64],
+    config: FeatureConfig,
+) -> Vec<Candidate> {
+    let mut ordered = response.to_vec();
+    ordered.sort_by(f64::total_cmp);
+    let threshold_index =
+        ((ordered.len() - 1) as f64 * config.min_response_percentile / 100.0) as usize;
+    let threshold = ordered[threshold_index];
+    let mut candidates = Vec::new();
+
+    for y in config.border..height - config.border {
+        for x in config.border..width - config.border {
+            let index = y * width + x;
+            let value = response[index];
+            if value < threshold || coherence[index] < config.min_coherence {
+                continue;
+            }
+            let y_start = y.saturating_sub(config.nonmax_radius).max(config.border);
+            let y_end = (y + config.nonmax_radius + 1).min(height - config.border);
+            let x_start = x.saturating_sub(config.nonmax_radius).max(config.border);
+            let x_end = (x + config.nonmax_radius + 1).min(width - config.border);
+            let local_maximum = (y_start..y_end)
+                .all(|yy| (x_start..x_end).all(|xx| response[yy * width + xx] <= value));
+            if local_maximum {
+                candidates.push(Candidate {
+                    score: value * (0.5 + coherence[index]),
+                    x,
+                    y,
+                });
+            }
+        }
+    }
+
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| right.x.cmp(&left.x))
+            .then_with(|| right.y.cmp(&left.y))
+    });
+    let minimum_distance_squared = config.nonmax_radius * config.nonmax_radius;
+    let mut selected: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        if selected.iter().all(|other| {
+            let dx = candidate.x.abs_diff(other.x);
+            let dy = candidate.y.abs_diff(other.y);
+            dx * dx + dy * dy >= minimum_distance_squared
+        }) {
+            selected.push(candidate);
+            if selected.len() >= config.max_features {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+fn sample_bilinear(image: &GrayImage, x: f64, y: f64) -> f64 {
+    if x < 0.0 || y < 0.0 || x > (image.width() - 1) as f64 || y > (image.height() - 1) as f64 {
+        return 128.0;
+    }
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(image.width() - 1);
+    let y1 = (y0 + 1).min(image.height() - 1);
+    let fraction_x = x - x0 as f64;
+    let fraction_y = y - y0 as f64;
+    let pixels = image.pixels();
+    let top = f64::from(pixels[y0 * image.width() + x0]) * (1.0 - fraction_x)
+        + f64::from(pixels[y0 * image.width() + x1]) * fraction_x;
+    let bottom = f64::from(pixels[y1 * image.width() + x0]) * (1.0 - fraction_x)
+        + f64::from(pixels[y1 * image.width() + x1]) * fraction_x;
+    top * (1.0 - fraction_y) + bottom * fraction_y
+}
+
+fn sample_oriented_patch(image: &GrayImage, x: usize, y: usize, angle: f64) -> Vec<f64> {
+    let cosine = angle.cos();
+    let sine = angle.sin();
+    let mut values = Vec::with_capacity(PATCH_SIDE * PATCH_SIDE);
+    for patch_y in -PATCH_RADIUS..=PATCH_RADIUS {
+        for patch_x in -PATCH_RADIUS..=PATCH_RADIUS {
+            let patch_x = patch_x as f64;
+            let patch_y = patch_y as f64;
+            let sample_x = x as f64 + patch_x * cosine - patch_y * sine;
+            let sample_y = y as f64 + patch_x * sine + patch_y * cosine;
+            values.push(sample_bilinear(image, sample_x, sample_y));
+        }
+    }
+    values
+}
+
+fn normalized_patch(values: &[f64]) -> (Vec<f64>, f64) {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values
+        .iter()
+        .map(|value| (value - mean) * (value - mean))
+        .sum::<f64>()
+        / values.len() as f64;
+    let stddev = variance.max(1.0).sqrt();
+    (
+        values.iter().map(|value| (value - mean) / stddev).collect(),
+        stddev,
+    )
+}
+
+fn descriptor_pairs(count: usize) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::with_capacity(count);
+    let mut state = 0x5f37_59df_u64;
+    let total = PATCH_SIDE * PATCH_SIDE;
+    while pairs.len() < count {
+        state = (1_103_515_245 * state + 12_345) & 0x7fff_ffff;
+        let first = state as usize % total;
+        state = (1_103_515_245 * state + 12_345) & 0x7fff_ffff;
+        let second = state as usize % total;
+        let first_x = first % PATCH_SIDE;
+        let first_y = first / PATCH_SIDE;
+        let second_x = second % PATCH_SIDE;
+        let second_y = second / PATCH_SIDE;
+        let dx = first_x.abs_diff(second_x);
+        let dy = first_y.abs_diff(second_y);
+        if dx * dx + dy * dy >= 16 {
+            pairs.push((first, second));
+        }
+    }
+    pairs
+}
+
+fn random_pairs() -> &'static [(usize, usize)] {
+    static PAIRS: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
+    PAIRS.get_or_init(|| descriptor_pairs(DESCRIPTOR_BITS))
+}
+
+fn hybrid_random_pairs() -> &'static [(usize, usize)] {
+    static PAIRS: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
+    PAIRS.get_or_init(|| descriptor_pairs(128))
+}
+
+fn cell_pairs() -> &'static [(usize, usize)] {
+    static PAIRS: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
+    PAIRS.get_or_init(|| {
+        let cells = 5_usize;
+        let mut pairs = Vec::with_capacity(96);
+        'outer: for separation in (1..cells).rev() {
+            for first_y in 0..cells {
+                for first_x in 0..cells {
+                    let first = first_y * cells + first_x;
+                    for second_y in 0..cells {
+                        for second_x in 0..cells {
+                            let second = second_y * cells + second_x;
+                            if first >= second {
+                                continue;
+                            }
+                            let dx = first_x.abs_diff(second_x);
+                            let dy = first_y.abs_diff(second_y);
+                            if dx * dx + dy * dy >= separation * separation {
+                                pairs.push((first, second));
+                                if pairs.len() >= 96 {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pairs
+    })
+}
+
+fn descriptor_from_patch(values: &[f64], mode: DescriptorMode) -> (BinaryDescriptor, f64) {
+    let (normalized, stddev) = normalized_patch(values);
+    let mut bits = Vec::with_capacity(DESCRIPTOR_BITS);
+    if matches!(mode, DescriptorMode::Random | DescriptorMode::Context) {
+        bits.extend(
+            random_pairs()
+                .iter()
+                .map(|(first, second)| normalized[*first] >= normalized[*second]),
+        );
+        return (BinaryDescriptor::from_bits(&bits), stddev);
+    }
+
+    if mode == DescriptorMode::Hybrid {
+        bits.extend(
+            hybrid_random_pairs()
+                .iter()
+                .map(|(first, second)| normalized[*first] >= normalized[*second]),
+        );
+    }
+    let (cell_means, cell_gradients) = patch_cell_stats(&normalized);
+    bits.extend(
+        cell_pairs()
+            .iter()
+            .map(|(first, second)| cell_means[*first] >= cell_means[*second]),
+    );
+    bits.extend(
+        cell_pairs()[..48]
+            .iter()
+            .map(|(first, second)| cell_gradients[*first] >= cell_gradients[*second]),
+    );
+
+    let ring_mean = cell_means
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 12)
+        .map(|(_, value)| value)
+        .sum::<f64>()
+        / 24.0;
+    let gradient_ring_mean = cell_gradients
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 12)
+        .map(|(_, value)| value)
+        .sum::<f64>()
+        / 24.0;
+    bits.push(cell_means[12] >= ring_mean);
+    bits.push(cell_gradients[12] >= gradient_ring_mean);
+
+    let fill_pairs = if mode == DescriptorMode::Profile {
+        random_pairs()
+    } else {
+        &random_pairs()[128..]
+    };
+    for (first, second) in fill_pairs {
+        if bits.len() >= DESCRIPTOR_BITS {
+            break;
+        }
+        bits.push(normalized[*first] >= normalized[*second]);
+    }
+    bits.truncate(DESCRIPTOR_BITS);
+    (BinaryDescriptor::from_bits(&bits), stddev)
+}
+
+fn patch_cell_stats(normalized: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    const CELLS: usize = 5;
+    let mut sums = [0.0; CELLS * CELLS];
+    let mut gradient_sums = [0.0; CELLS * CELLS];
+    let mut counts = [0_usize; CELLS * CELLS];
+    for y in 0..PATCH_SIDE {
+        let cell_y = (y * CELLS / PATCH_SIDE).min(CELLS - 1);
+        for x in 0..PATCH_SIDE {
+            let cell_x = (x * CELLS / PATCH_SIDE).min(CELLS - 1);
+            let cell = cell_y * CELLS + cell_x;
+            let index = y * PATCH_SIDE + x;
+            sums[cell] += normalized[index];
+            counts[cell] += 1;
+            if x > 0 && x < PATCH_SIDE - 1 && y > 0 && y < PATCH_SIDE - 1 {
+                let horizontal = normalized[index + 1] - normalized[index - 1];
+                let vertical = normalized[index + PATCH_SIDE] - normalized[index - PATCH_SIDE];
+                gradient_sums[cell] += (horizontal * horizontal + vertical * vertical).sqrt();
+            }
+        }
+    }
+    let means = sums
+        .iter()
+        .zip(&counts)
+        .map(|(sum, count)| sum / (*count).max(1) as f64)
+        .collect();
+    let gradient_means = gradient_sums
+        .iter()
+        .zip(&counts)
+        .map(|(sum, count)| sum / (*count).max(1) as f64)
+        .collect();
+    (means, gradient_means)
+}
+
+fn canonical_descriptor(
+    image: &GrayImage,
+    x: usize,
+    y: usize,
+    angle: f64,
+    mode: DescriptorMode,
+) -> (BinaryDescriptor, f64) {
+    let first_patch = sample_oriented_patch(image, x, y, angle);
+    let second_patch = sample_oriented_patch(image, x, y, angle + PI);
+    let first = descriptor_from_patch(&first_patch, mode);
+    let second = descriptor_from_patch(&second_patch, mode);
+    match first.0.cmp(&second.0) {
+        Ordering::Less | Ordering::Equal => first,
+        Ordering::Greater => second,
+    }
+}
+
+fn spectral_descriptor_from_patch(values: &[f64]) -> Vec<f64> {
+    let (normalized, _) = normalized_patch(values);
+    let mut windowed = Vec::with_capacity(PATCH_SIDE * PATCH_SIDE);
+    for y in 0..PATCH_SIDE {
+        let window_y = 0.5 - 0.5 * (2.0 * PI * y as f64 / (PATCH_SIDE - 1) as f64).cos();
+        for x in 0..PATCH_SIDE {
+            let window_x = 0.5 - 0.5 * (2.0 * PI * x as f64 / (PATCH_SIDE - 1) as f64).cos();
+            windowed.push(normalized[y * PATCH_SIDE + x] * window_x * window_y);
+        }
+    }
+
+    let mut descriptor = Vec::with_capacity(SPECTRAL_COEFFICIENTS.pow(2) - 1);
+    for vertical_frequency in 0..SPECTRAL_COEFFICIENTS {
+        let vertical_scale = if vertical_frequency == 0 {
+            (1.0 / PATCH_SIDE as f64).sqrt()
+        } else {
+            (2.0 / PATCH_SIDE as f64).sqrt()
+        };
+        for horizontal_frequency in 0..SPECTRAL_COEFFICIENTS {
+            if horizontal_frequency == 0 && vertical_frequency == 0 {
+                continue;
+            }
+            let horizontal_scale = if horizontal_frequency == 0 {
+                (1.0 / PATCH_SIDE as f64).sqrt()
+            } else {
+                (2.0 / PATCH_SIDE as f64).sqrt()
+            };
+            let mut total = 0.0;
+            for y in 0..PATCH_SIDE {
+                let row = y * PATCH_SIDE;
+                let vertical_basis = (PI * (2 * y + 1) as f64 * vertical_frequency as f64
+                    / (2.0 * PATCH_SIDE as f64))
+                    .cos();
+                for x in 0..PATCH_SIDE {
+                    let horizontal_basis = (PI * (2 * x + 1) as f64 * horizontal_frequency as f64
+                        / (2.0 * PATCH_SIDE as f64))
+                        .cos();
+                    total += windowed[row + x] * horizontal_basis * vertical_basis;
+                }
+            }
+            descriptor.push((horizontal_scale * vertical_scale * total).abs().ln_1p());
+        }
+    }
+    let norm = descriptor
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    if norm <= 1.0e-9 {
+        descriptor.fill(0.0);
+    } else {
+        for value in &mut descriptor {
+            *value /= norm;
+        }
+    }
+    descriptor
+}
+
+fn append_context_descriptors(features: &mut [Feature]) {
+    let contexts: Vec<_> = features
+        .iter()
+        .enumerate()
+        .map(|(index, feature)| {
+            let first = context_descriptor_for_angle(features, index, feature.angle);
+            let second = context_descriptor_for_angle(features, index, feature.angle + PI);
+            first.min(second)
+        })
+        .collect();
+    for (feature, context) in features.iter_mut().zip(contexts) {
+        feature.descriptor.append(&context);
+    }
+}
+
+fn context_descriptor_for_angle(
+    features: &[Feature],
+    index: usize,
+    base_angle: f64,
+) -> BinaryDescriptor {
+    let feature = &features[index];
+    let mut occupancy = [0_u8; 24];
+    let mut strong = [0_u8; 24];
+    let mut orientation = [0_u8; 16];
+    let mut neighbors: Vec<_> = features
+        .iter()
+        .enumerate()
+        .filter_map(|(other_index, other)| {
+            if other_index == index {
+                return None;
+            }
+            let dx = other.x as f64 - feature.x as f64;
+            let dy = other.y as f64 - feature.y as f64;
+            let distance = dx.hypot(dy);
+            (4.0..=40.0)
+                .contains(&distance)
+                .then_some((distance, dx, dy, other))
+        })
+        .collect();
+    neighbors.sort_by(|left, right| left.0.total_cmp(&right.0));
+
+    for (distance, dx, dy, other) in neighbors.into_iter().take(10) {
+        let ring = if distance <= 13.0 {
+            0
+        } else if distance <= 26.0 {
+            1
+        } else {
+            2
+        };
+        let theta = (dy.atan2(dx) - base_angle).rem_euclid(2.0 * PI);
+        let sector = ((theta * 8.0 / (2.0 * PI)) as usize).min(7);
+        occupancy[ring * 8 + sector] = 1;
+        if other.response >= feature.response * 0.75 {
+            strong[ring * 8 + sector] = 1;
+        }
+        let delta = axial_angle_delta(other.angle, feature.angle);
+        let orientation_bin = ((delta * 4.0 / (PI / 2.0)) as usize).min(3);
+        let slot = (ring % 2) * 8 + sector;
+        orientation[slot] = orientation[slot].max((orientation_bin + 1) as u8);
+    }
+
+    let mut bits = Vec::with_capacity(80);
+    bits.extend(occupancy.into_iter().map(|value| value != 0));
+    bits.extend(strong.into_iter().map(|value| value != 0));
+    for value in orientation {
+        bits.push(value & 1 != 0);
+        bits.push(value & 2 != 0);
+    }
+    BinaryDescriptor::from_bits(&bits[..80])
+}
+
+fn axial_angle_delta(first: f64, second: f64) -> f64 {
+    let mut delta = angle_diff(first, second).abs();
+    if delta > PI / 2.0 {
+        delta = PI - delta;
+    }
+    delta
+}
+
+fn angle_diff(first: f64, second: f64) -> f64 {
+    (first - second + PI).rem_euclid(2.0 * PI) - PI
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ImageDimensions;
+
+    fn procedural_image() -> GrayImage {
+        let dimensions = ImageDimensions {
+            width: 64,
+            height: 80,
+        };
+        let pixels = (0..dimensions.height)
+            .flat_map(|y| {
+                (0..dimensions.width)
+                    .map(move |x| ((x * 31 + y * 17 + x * y * 3 + (x * x + y * y) * 5) % 256) as u8)
+            })
+            .collect();
+        GrayImage::new(dimensions, pixels).unwrap()
+    }
+
+    #[test]
+    fn binary_descriptor_matches_python_nibble_order() {
+        let descriptor =
+            BinaryDescriptor::from_bits(&[true, false, true, false, false, true, true, true, true]);
+        assert_eq!(descriptor.to_hex(), "a78");
+        assert_eq!(descriptor.count_ones(), 6);
+        assert_eq!(descriptor.bit_len(), 9);
+    }
+
+    #[test]
+    fn extracts_deterministic_features_for_all_modes() {
+        for descriptor_mode in [
+            DescriptorMode::Random,
+            DescriptorMode::Context,
+            DescriptorMode::Hybrid,
+            DescriptorMode::Profile,
+        ] {
+            let extraction = extract_features(
+                &procedural_image(),
+                FeatureConfig {
+                    max_features: 64,
+                    descriptor_mode,
+                    ..FeatureConfig::default()
+                },
+            )
+            .unwrap();
+            assert!(!extraction.features.is_empty());
+            let expected_bits = if descriptor_mode == DescriptorMode::Context {
+                336
+            } else {
+                256
+            };
+            assert!(
+                extraction
+                    .features
+                    .iter()
+                    .all(|feature| feature.descriptor.bit_len() == expected_bits
+                        && feature.spectral.len() == 24)
+            );
+        }
+    }
+
+    #[test]
+    fn matches_python_reference_keypoints_and_random_descriptors() {
+        let extraction = extract_features(
+            &procedural_image(),
+            FeatureConfig {
+                max_features: 64,
+                ..FeatureConfig::default()
+            },
+        )
+        .unwrap();
+        let locations: Vec<_> = extraction
+            .features
+            .iter()
+            .map(|feature| (feature.x, feature.y))
+            .collect();
+        assert_eq!(
+            locations,
+            [
+                (17, 16),
+                (14, 19),
+                (26, 69),
+                (47, 13),
+                (10, 46),
+                (42, 40),
+                (38, 44),
+                (35, 33),
+                (31, 37),
+                (11, 69),
+            ]
+        );
+        assert_eq!(
+            extraction.features[0].descriptor.to_hex(),
+            "3e0a3e3b24851ad5a8b6bf23221130a56be759f50cca40ef7e91b1cf47219461"
+        );
+        assert_eq!(
+            extraction.features[9].descriptor.to_hex(),
+            "3d4d4e30209c8f08e124b13a87c8b679edae1df65e9942987d2d918e57a8bb09"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_feature_configuration() {
+        let result = extract_features(
+            &procedural_image(),
+            FeatureConfig {
+                max_features: 0,
+                ..FeatureConfig::default()
+            },
+        );
+        assert_eq!(
+            result,
+            Err(FeatureError::InvalidConfig("max_features must be positive"))
+        );
+    }
+}
