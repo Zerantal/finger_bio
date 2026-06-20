@@ -48,6 +48,14 @@ cargo run -p finger-bio-cli --bin preprocess-diff -- \
   /path/to/input.raw /tmp/finger-bio-preprocess-reference 64 80
 ```
 
+Run a two-image matching and geometry comparison with:
+
+```sh
+cargo run -p finger-bio-cli --bin matching-diff -- \
+  /path/to/first.raw /path/to/second.raw \
+  /tmp/finger-bio-matching-reference 64 80
+```
+
 ## Quick Start
 
 Build the libusb probe tool:
@@ -59,15 +67,25 @@ make -C tools
 Run synthetic validation against a local fingerprint dataset:
 
 ```sh
-python3 tools/ft9201_patch_benchmark.py mosaic-batch \
+cargo run --release -p finger-bio-cli --bin finger-bio -- mosaic-batch \
   ~/Documents/fingerprint-datasets/FVC2002_DB3_B \
   --output-dir ~/tmp/ft9201-mosaic-batch \
   --identities 10 \
   --seeds 1,2,3 \
   --patches 30 \
-  --jobs 16 \
-  --chunksize 8 \
-  --no-descriptor-visuals
+  --jobs 16
+```
+
+Use `mosaic-sim` with the same executable for a single identity/seed run. The
+Python benchmark remains in `tools/` as the migration reference.
+
+Compare Rust and Python on the exact same saved patch corpus with:
+
+```sh
+python3 tools/compare_mosaic_implementations.py \
+  ~/Documents/fingerprint-datasets/FVC2002_DB3_B \
+  --output-dir ~/tmp/finger-bio-mosaic-compare \
+  --patches 30 --jobs 16
 ```
 
 See `docs/Validation.md` and `docs/Algorithms.md` for the current matching

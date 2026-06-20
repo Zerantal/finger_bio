@@ -1058,6 +1058,9 @@ def feature_spread(features: list[feat.Feature]) -> float:
 
 
 def build_mosaic_patches(args: argparse.Namespace, rng: random.Random) -> list[MosaicPatch]:
+    if getattr(args, "patch_manifest", None):
+        return load_mosaic_patch_manifest(args)
+
     source = choose_mosaic_source(args, rng)
     width, height, pixels = load_source_image(source.path)
     if args.sample_mode == "clustered":
@@ -1111,6 +1114,47 @@ def build_mosaic_patches(args: argparse.Namespace, rng: random.Random) -> list[M
                 features=extract_pixels_features(patch_pixels, args),
             )
         )
+    return patches
+
+
+def load_mosaic_patch_manifest(args: argparse.Namespace) -> list[MosaicPatch]:
+    manifest = args.patch_manifest.resolve()
+    patches: list[MosaicPatch] = []
+    with manifest.open("r", newline="", encoding="utf-8") as fp:
+        for row in csv.DictReader(fp):
+            raw_path = manifest.parent / row["raw_path"]
+            pixels = list(raw_path.read_bytes())
+            expected = args.patch_width * args.patch_height
+            if len(pixels) != expected:
+                raise ValueError(
+                    f"{raw_path} contains {len(pixels)} bytes; expected {expected}"
+                )
+            source_path = Path(row["source_image"])
+            source = SourceImage(
+                path=source_path,
+                dataset=source_path.parent.name,
+                identity=row["identity"],
+                impression="",
+            )
+            patches.append(
+                MosaicPatch(
+                    index=int(row["index"]),
+                    name=row["patch"],
+                    identity=row["identity"],
+                    source=source,
+                    center_x=float(row["center_x"]),
+                    center_y=float(row["center_y"]),
+                    rotation_deg=float(row["rotation_deg"]),
+                    pixels=pixels,
+                    enhanced_pixels=prep.gabor_bank(
+                        args.patch_width, args.patch_height, pixels
+                    ),
+                    features=extract_pixels_features(pixels, args),
+                )
+            )
+    patches.sort(key=lambda patch: patch.index)
+    if [patch.index for patch in patches] != list(range(len(patches))):
+        raise ValueError("patch manifest indexes must be contiguous and zero-based")
     return patches
 
 
@@ -2560,6 +2604,11 @@ def main() -> int:
     mosaic.add_argument("inputs", nargs="+", type=Path)
     mosaic.add_argument("--output-dir", type=Path, default=Path("captures/mosaic-sim"))
     mosaic.add_argument("--identity", default="", help="Optional dataset identity, such as FVC2002_DB3_B:107.")
+    mosaic.add_argument(
+        "--patch-manifest",
+        type=Path,
+        help="Replay exact RAW patches from a Rust patch-corpus.csv instead of sampling.",
+    )
     mosaic.add_argument("--patches", type=int, default=30)
     mosaic.add_argument("--sample-mode", choices=["clustered", "random"], default="clustered")
     mosaic.add_argument("--center-jitter", type=float, default=24.0)

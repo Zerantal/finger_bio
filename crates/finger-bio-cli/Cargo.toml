@@ -11,8 +11,13 @@ name = "finger-bio"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4.5", features = ["derive"] }
 finger-bio-core = { path = "../finger-bio-core" }
 ft9201-protocol = { path = "../ft9201-protocol" }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "tiff"] }
+rand = "0.8"
+rand_distr = "0.4"
+rayon = "1.10"
 
 [lints]
 workspace = true

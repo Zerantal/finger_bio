@@ -143,6 +143,25 @@ impl BinaryDescriptor {
         }
         output
     }
+
+    /// Count differing bits, including any unmatched trailing bits.
+    #[must_use]
+    pub fn hamming_distance(&self, other: &Self) -> usize {
+        let shared_bits = self.bit_len.min(other.bit_len);
+        let full_bytes = shared_bits / 8;
+        let mut distance = self.bytes[..full_bytes]
+            .iter()
+            .zip(&other.bytes[..full_bytes])
+            .map(|(left, right)| (left ^ right).count_ones() as usize)
+            .sum::<usize>();
+        let remaining = shared_bits % 8;
+        if remaining != 0 {
+            let mask = u8::MAX << (8 - remaining);
+            distance +=
+                ((self.bytes[full_bytes] ^ other.bytes[full_bytes]) & mask).count_ones() as usize;
+        }
+        distance + self.bit_len.abs_diff(other.bit_len)
+    }
 }
 
 /// A detected ridge keypoint and its rotation-aware descriptors.

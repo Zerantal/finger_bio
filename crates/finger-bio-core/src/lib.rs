@@ -5,14 +5,27 @@
 //! implementation incrementally while preserving the fixture behavior.
 
 pub mod features;
+pub mod graph;
 pub mod image;
+pub mod matching;
 pub mod preprocess;
 
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
     extract_features,
 };
+pub use graph::{
+    EdgeAcceptanceConfig, EdgeMeasurementConfig, MosaicEdge, PatchEvidence, apply_edge_acceptance,
+    connected_components, measure_mosaic_edge, predicted_transform_between,
+    transform_angle_error_degrees, transform_translation_error,
+};
 pub use image::{GrayImage, ImageError};
+pub use matching::{
+    FeatureMatch, MatchConfig, NeighborConsistency, OverlapCorrelation, RansacResult,
+    SimilarityTransform, angle_diff, axial_angle_delta, edge_geometry_score, feature_spread,
+    image_overlap_ncc, match_features, neighbor_consistency, patch_overlap_ratio,
+    ransac_similarity, spectral_distance, transform_residuals,
+};
 pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,
 };
