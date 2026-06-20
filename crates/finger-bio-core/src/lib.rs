@@ -1,0 +1,78 @@
+//! Core biometric image and matching algorithms.
+//!
+//! Migration step 1 intentionally contains only shared domain types and frozen
+//! compatibility constants. Algorithm ports will replace the Python reference
+//! implementation incrementally while preserving the fixture behavior.
+
+/// Dimensions of an 8-bit grayscale fingerprint image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageDimensions {
+    pub width: usize,
+    pub height: usize,
+}
+
+impl ImageDimensions {
+    #[must_use]
+    pub const fn pixel_count(self) -> usize {
+        self.width * self.height
+    }
+}
+
+/// Current FT9201 sensor image dimensions.
+pub const FT9201_IMAGE_DIMENSIONS: ImageDimensions = ImageDimensions {
+    width: 64,
+    height: 80,
+};
+
+/// Validation thresholds frozen from the Python reference implementation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompatibilityThresholds {
+    pub candidate_min_inliers: usize,
+    pub direct_min_inliers: usize,
+    pub candidate_min_correlation: f64,
+    pub direct_min_correlation: f64,
+    pub min_inlier_spread: f64,
+    pub audit_max_angle_degrees: f64,
+    pub audit_max_translation_pixels: f64,
+}
+
+pub const PYTHON_REFERENCE_THRESHOLDS: CompatibilityThresholds = CompatibilityThresholds {
+    candidate_min_inliers: 2,
+    direct_min_inliers: 3,
+    candidate_min_correlation: 0.65,
+    direct_min_correlation: 0.75,
+    min_inlier_spread: 8.0,
+    audit_max_angle_degrees: 5.0,
+    audit_max_translation_pixels: 8.0,
+};
+
+const _: () = {
+    assert!(
+        PYTHON_REFERENCE_THRESHOLDS.candidate_min_inliers
+            < PYTHON_REFERENCE_THRESHOLDS.direct_min_inliers
+    );
+    assert!(
+        PYTHON_REFERENCE_THRESHOLDS.candidate_min_correlation
+            < PYTHON_REFERENCE_THRESHOLDS.direct_min_correlation
+    );
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ft9201_dimensions_have_expected_pixel_count() {
+        assert_eq!(FT9201_IMAGE_DIMENSIONS.pixel_count(), 5_120);
+    }
+
+    #[test]
+    fn compatibility_fixture_is_embedded_and_versioned() {
+        let fixture = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/compatibility/fvc2002-db3b-provisional/fixture.toml"
+        ));
+        assert!(fixture.contains("schema_version = 1"));
+        assert!(fixture.contains("python_reference"));
+    }
+}

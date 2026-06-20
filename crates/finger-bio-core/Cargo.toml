@@ -1,0 +1,10 @@
+[package]
+name = "finger-bio-core"
+description = "Core image, feature, matching, and graph algorithms for finger_bio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

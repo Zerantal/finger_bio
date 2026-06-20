@@ -1,0 +1,27 @@
+schema_version = 1
+implementation = "python_reference"
+dataset = "FVC2002_DB3_B"
+dataset_location = "external"
+identities = 10
+seeds = [1, 2, 3]
+patches_per_run = 30
+
+[thresholds]
+candidate_min_inliers = 2
+direct_min_inliers = 3
+candidate_min_correlation = 0.65
+direct_min_correlation = 0.75
+min_inlier_spread = 8.0
+audit_max_angle_degrees = 5.0
+audit_max_translation_pixels = 8.0
+
+[aggregate]
+runs = 30
+bad_accepted_edges_total = 2
+estimated_patches_min = 8
+estimated_patches_median = 13
+estimated_patches_max = 20
+largest_component_min = 3
+largest_component_median = 5
+largest_component_max = 11
+runtime_seconds_mean_informational = 102.55

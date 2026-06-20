@@ -1,0 +1,30 @@
+schema_version = 1
+implementation = "python_reference_cycle_promotion"
+dataset = "FVC2002_DB3_B"
+dataset_location = "external"
+
+[targeted_run]
+identity = "FVC2002_DB3_B:107"
+seed = 1
+accepted_edges = 14
+bad_accepted_edges = 0
+estimated_patches = 16
+largest_component = 7
+
+[promoted_edge]
+a = "patch-003"
+b = "patch-028"
+inliers = 2
+overlap_correlation = 0.8351
+ground_truth_angle_error_degrees = 0.91
+ground_truth_translation_error_pixels = 1.08
+
+[smoke_2x2]
+runs = 4
+bad_accepted_edges_total = 0
+estimated_patches_min = 12
+estimated_patches_median = 16
+estimated_patches_max = 17
+largest_component_min = 4
+largest_component_median = 6
+largest_component_max = 7

@@ -1,0 +1,18 @@
+[package]
+name = "finger-bio-cli"
+description = "Command-line tools for FT9201 capture and fingerprint matching experiments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "finger-bio"
+path = "src/main.rs"
+
+[dependencies]
+finger-bio-core = { path = "../finger-bio-core" }
+ft9201-protocol = { path = "../ft9201-protocol" }
+
+[lints]
+workspace = true
