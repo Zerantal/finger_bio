@@ -79,6 +79,20 @@ cargo run --release -p finger-bio-cli --bin finger-bio -- mosaic-batch \
 Use `mosaic-sim` with the same executable for a single identity/seed run. The
 Python benchmark remains in `tools/` as the migration reference.
 
+Single-run output includes foreground-confidence masks, masked normalized and
+Gabor-filtered diagnostics, plus grayscale and colour
+feature/descriptor/spectral visualizations. Foreground confidence is estimated
+from local contrast in the untouched RAW patch so normalization cannot turn a
+flat sensor/perimeter region into apparent ridge texture. Features must have
+enough foreground support, but their descriptors are computed from the
+unmasked canonical Gabor image to preserve compatibility and repeatability.
+
+The defaults intentionally reject very faint patches. Tune the
+`--foreground-*` and `--min-foreground-*` options for a particular sensor, or
+use `--no-foreground-mask` for an exact unsegmented control. Use
+`--no-descriptor-visuals` to suppress them. Batch mode enables these optional
+files with `--descriptor-visuals`.
+
 Compare Rust and Python on the exact same saved patch corpus with:
 
 ```sh

@@ -153,6 +153,10 @@ def nonmax_keypoints(
     max_features: int,
     min_response_pct: float,
     min_coherence: float,
+    foreground: list[float],
+    foreground_enabled: bool,
+    min_foreground_center: float,
+    min_foreground_support: float,
     radius: int = 4,
 ) -> list[tuple[int, int, float]]:
     ordered = sorted(response)
@@ -165,6 +169,15 @@ def nonmax_keypoints(
             value = response[i]
             if value < threshold or coherence[i] < min_coherence:
                 continue
+            if foreground_enabled:
+                support = 0.0
+                for yy in range(y - 8, y + 9):
+                    row = yy * width
+                    for xx in range(x - 8, x + 9):
+                        support += foreground[row + xx]
+                support /= 17 * 17
+                if foreground[i] < min_foreground_center or support < min_foreground_support:
+                    continue
             local_max = True
             for yy in range(max(border, y - radius), min(height - border, y + radius + 1)):
                 row = yy * width
@@ -485,11 +498,33 @@ def extract_features(
     min_coherence: float,
     border: int,
     descriptor_mode: str,
+    foreground_enabled: bool = True,
+    foreground_radius: int = 7,
+    foreground_low_stddev: float = 5.0,
+    foreground_high_stddev: float = 12.0,
+    foreground_smooth_radius: int = 2,
+    min_foreground_center: float = 0.15,
+    min_foreground_support: float = 0.25,
 ) -> tuple[list[Feature], dict[str, tuple[int, int, list[int]]]]:
-    normalized = prep.local_standardize(width, height, pixels)
-    gabor = prep.gabor_bank(width, height, pixels)
-    orientations, coherence = prep.orientation_and_coherence(width, height, normalized)
-    response = sobel_magnitude(width, height, gabor)
+    foreground = (
+        prep.foreground_confidence(
+            width,
+            height,
+            pixels,
+            foreground_radius,
+            foreground_low_stddev,
+            foreground_high_stddev,
+            foreground_smooth_radius,
+        )
+        if foreground_enabled
+        else [1.0] * (width * height)
+    )
+    normalized_source = prep.local_standardize(width, height, pixels)
+    gabor_source = prep.gabor_bank(width, height, pixels)
+    normalized = prep.apply_confidence(normalized_source, foreground)
+    gabor = prep.apply_confidence(gabor_source, foreground)
+    orientations, coherence = prep.orientation_and_coherence(width, height, normalized_source)
+    response = sobel_magnitude(width, height, gabor_source)
     candidates = nonmax_keypoints(
         width,
         height,
@@ -499,6 +534,10 @@ def extract_features(
         max_features,
         min_response_pct,
         min_coherence,
+        foreground,
+        foreground_enabled,
+        min_foreground_center,
+        min_foreground_support,
     )
 
     features: list[Feature] = []
@@ -508,13 +547,13 @@ def extract_features(
         descriptor, descriptor_ones, descriptor_balance, patch_std = canonical_descriptor(
             width,
             height,
-            gabor,
+            gabor_source,
             x,
             y,
             angle,
             descriptor_mode,
         )
-        spectral = spectral_descriptor_from_patch(sample_oriented_patch(width, height, gabor, x, y, angle))
+        spectral = spectral_descriptor_from_patch(sample_oriented_patch(width, height, gabor_source, x, y, angle))
         features.append(
             Feature(
                 x=x,
@@ -534,12 +573,13 @@ def extract_features(
         append_context_descriptors(features)
 
     maps = {
+        "foreground": (width, height, [prep.clamp(value * 255.0) for value in foreground]),
         "normalized": (width, height, normalized),
         "gabor": (width, height, gabor),
         "orientation": (width, height, prep.orientation_to_gray(orientations)),
         "coherence": (width, height, prep.coherence_to_gray(coherence)),
         "response": (width, height, prep.stretch([prep.clamp(v) for v in response], 1.0, 99.0)),
-        "features": (width, height, draw_features(width, height, gabor, features)),
+        "features": (width, height, draw_features(width, height, gabor_source, features)),
     }
     return features, maps
 

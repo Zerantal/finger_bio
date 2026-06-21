@@ -9,7 +9,9 @@ import csv
 import math
 import multiprocessing
 import random
+import shlex
 import subprocess
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -28,6 +30,13 @@ _ROTATION_OUTPUT_DIR: Path | None = None
 _ROTATION_IMAGE_CACHE: dict[Path, tuple[int, int, list[int]]] = {}
 _MOSAIC_PATCHES: list["MosaicPatch"] = []
 _MOSAIC_ARGS: argparse.Namespace | None = None
+
+
+def write_program_arguments(fp) -> None:
+    fp.write(f"\ncommand: {shlex.join(sys.argv)}\n")
+    fp.write("program_arguments:\n")
+    for argument in sys.argv[1:]:
+        fp.write(f"- {shlex.quote(argument)}\n")
 
 
 @dataclass
@@ -799,6 +808,13 @@ def extract_pixels_features(
         args.min_coherence,
         args.border,
         args.descriptor_mode,
+        args.foreground_mask,
+        args.foreground_radius,
+        args.foreground_low_stddev,
+        args.foreground_high_stddev,
+        args.foreground_smooth_radius,
+        args.min_foreground_center,
+        args.min_foreground_support,
     )
     return features
 
@@ -815,6 +831,13 @@ def feature_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--min-response-pct", type=float, default=75.0)
     parser.add_argument("--min-coherence", type=float, default=0.18)
     parser.add_argument("--border", type=int, default=10)
+    parser.add_argument("--foreground-mask", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--foreground-radius", type=int, default=7)
+    parser.add_argument("--foreground-low-stddev", type=float, default=5.0)
+    parser.add_argument("--foreground-high-stddev", type=float, default=12.0)
+    parser.add_argument("--foreground-smooth-radius", type=int, default=2)
+    parser.add_argument("--min-foreground-center", type=float, default=0.15)
+    parser.add_argument("--min-foreground-support", type=float, default=0.25)
     parser.add_argument("--max-distance", type=int, default=84)
     parser.add_argument("--ratio", type=float, default=0.85)
     parser.add_argument("--mutual", action=argparse.BooleanOptionalAction, default=True)
@@ -1907,6 +1930,7 @@ def write_mosaic_report(
             fp.write("- descriptors/*-features.pgm\n")
             fp.write("- descriptors/*-descriptor-bits.pgm\n")
             fp.write("- descriptors/*-spectral.pgm\n")
+        write_program_arguments(fp)
 
 
 def validate_mosaic_args(args: argparse.Namespace) -> bool:
@@ -2156,6 +2180,7 @@ def command_mosaic_batch(args: argparse.Namespace) -> int:
             fp.write(f"estimated_patches_min/median/max: {min(estimated)}/{median_int(estimated)}/{max(estimated)}\n")
             fp.write(f"largest_component_min/median/max: {min(largest)}/{median_int(largest)}/{max(largest)}\n")
             fp.write(f"runtime_s_mean: {sum(runtimes) / len(runtimes):.2f}\n")
+        write_program_arguments(fp)
         fp.write("\noutputs:\n")
         fp.write("- mosaic-batch-summary.csv\n")
         fp.write("- <identity>__seed-<seed>/mosaic-report.txt\n")

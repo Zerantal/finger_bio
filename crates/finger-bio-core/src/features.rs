@@ -15,8 +15,9 @@ use std::sync::OnceLock;
 
 use crate::GrayImage;
 use crate::preprocess::{
-    PreprocessError, gabor_bank_default, local_standardize_default,
-    orientation_and_coherence_default, sobel_gradients,
+    PreprocessError, apply_confidence, foreground_confidence, gabor_bank_default,
+    local_standardize_default, orientation_and_coherence_default, ridge_foreground_confidence,
+    sobel_gradients,
 };
 
 const PATCH_RADIUS: isize = 8;
@@ -47,6 +48,7 @@ pub struct FeatureConfig {
     pub border: usize,
     pub nonmax_radius: usize,
     pub descriptor_mode: DescriptorMode,
+    pub foreground: ForegroundConfig,
 }
 
 impl Default for FeatureConfig {
@@ -58,6 +60,37 @@ impl Default for FeatureConfig {
             border: 10,
             nonmax_radius: 4,
             descriptor_mode: DescriptorMode::Random,
+            foreground: ForegroundConfig::default(),
+        }
+    }
+}
+
+/// Soft foreground segmentation and descriptor support controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForegroundConfig {
+    pub enabled: bool,
+    pub ridge_filter: bool,
+    pub radius: usize,
+    pub low_stddev: f64,
+    pub high_stddev: f64,
+    pub smooth_radius: usize,
+    pub erosion_radius: usize,
+    pub min_center_confidence: f64,
+    pub min_descriptor_support: f64,
+}
+
+impl Default for ForegroundConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ridge_filter: false,
+            radius: 7,
+            low_stddev: 5.0,
+            high_stddev: 12.0,
+            smooth_radius: 2,
+            erosion_radius: 2,
+            min_center_confidence: 0.15,
+            min_descriptor_support: 0.25,
         }
     }
 }
@@ -183,6 +216,9 @@ pub struct FeatureExtraction {
     pub features: Vec<Feature>,
     pub normalized: GrayImage,
     pub gabor: GrayImage,
+    pub gabor_masked: GrayImage,
+    pub foreground: GrayImage,
+    pub foreground_coverage: f64,
     pub response: Vec<f64>,
 }
 
@@ -230,15 +266,44 @@ pub fn extract_features(
     config: FeatureConfig,
 ) -> Result<FeatureExtraction, FeatureError> {
     validate_config(image, config)?;
-    let normalized = local_standardize_default(image);
+    let eligibility_confidence = if config.foreground.enabled {
+        foreground_confidence(
+            image,
+            config.foreground.radius,
+            config.foreground.low_stddev,
+            config.foreground.high_stddev,
+            config.foreground.smooth_radius,
+        )
+    } else {
+        foreground_confidence(image, 0, -1.0, 0.0, 0)
+    };
+    let confidence = if config.foreground.enabled && config.foreground.ridge_filter {
+        ridge_foreground_confidence(
+            image,
+            config.foreground.radius,
+            config.foreground.low_stddev,
+            config.foreground.high_stddev,
+            config.foreground.smooth_radius,
+            config.foreground.erosion_radius,
+        )
+    } else {
+        eligibility_confidence.clone()
+    };
+    let foreground = confidence.unit_image();
+    let foreground_coverage =
+        confidence.values().iter().sum::<f64>() / confidence.values().len() as f64;
+    let normalized_source = local_standardize_default(image);
+    let normalized = apply_confidence(&normalized_source, &confidence);
     let gabor = gabor_bank_default(image)?;
-    let orientation = orientation_and_coherence_default(&normalized);
+    let gabor_masked = apply_confidence(&gabor, &confidence);
+    let orientation = orientation_and_coherence_default(&normalized_source);
     let response = sobel_magnitude(&gabor);
     let candidates = nonmax_keypoints(
         image.width(),
         image.height(),
         &response,
         orientation.coherence(),
+        eligibility_confidence.values(),
         config,
     );
 
@@ -274,6 +339,9 @@ pub fn extract_features(
         features,
         normalized,
         gabor,
+        gabor_masked,
+        foreground,
+        foreground_coverage,
         response,
     })
 }
@@ -311,6 +379,19 @@ fn validate_config(image: &GrayImage, config: FeatureConfig) -> Result<(), Featu
             "nonmax_radius must be positive",
         ));
     }
+    let foreground = config.foreground;
+    if !foreground.low_stddev.is_finite()
+        || !foreground.high_stddev.is_finite()
+        || foreground.high_stddev <= foreground.low_stddev
+        || !foreground.min_center_confidence.is_finite()
+        || !(0.0..=1.0).contains(&foreground.min_center_confidence)
+        || !foreground.min_descriptor_support.is_finite()
+        || !(0.0..=1.0).contains(&foreground.min_descriptor_support)
+    {
+        return Err(FeatureError::InvalidConfig(
+            "foreground thresholds must be finite, ordered, and within valid confidence ranges",
+        ));
+    }
     Ok(())
 }
 
@@ -329,9 +410,21 @@ fn nonmax_keypoints(
     height: usize,
     response: &[f64],
     coherence: &[f64],
+    foreground: &[f64],
     config: FeatureConfig,
 ) -> Vec<Candidate> {
-    let mut ordered = response.to_vec();
+    let mut ordered: Vec<_> = response
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            !config.foreground.enabled
+                || foreground[*index] >= config.foreground.min_center_confidence
+        })
+        .map(|(_, value)| *value)
+        .collect();
+    if ordered.is_empty() {
+        return Vec::new();
+    }
     ordered.sort_by(f64::total_cmp);
     let threshold_index =
         ((ordered.len() - 1) as f64 * config.min_response_percentile / 100.0) as usize;
@@ -343,6 +436,13 @@ fn nonmax_keypoints(
             let index = y * width + x;
             let value = response[index];
             if value < threshold || coherence[index] < config.min_coherence {
+                continue;
+            }
+            if config.foreground.enabled
+                && (foreground[index] < config.foreground.min_center_confidence
+                    || descriptor_foreground_support(foreground, width, x, y)
+                        < config.foreground.min_descriptor_support)
+            {
                 continue;
             }
             let y_start = y.saturating_sub(config.nonmax_radius).max(config.border);
@@ -383,6 +483,17 @@ fn nonmax_keypoints(
         }
     }
     selected
+}
+
+fn descriptor_foreground_support(foreground: &[f64], width: usize, x: usize, y: usize) -> f64 {
+    let mut total = 0.0;
+    for yy in y - PATCH_RADIUS as usize..=y + PATCH_RADIUS as usize {
+        let row = yy * width;
+        for xx in x - PATCH_RADIUS as usize..=x + PATCH_RADIUS as usize {
+            total += foreground[row + xx];
+        }
+    }
+    total / (PATCH_SIDE * PATCH_SIDE) as f64
 }
 
 fn sample_bilinear(image: &GrayImage, x: f64, y: f64) -> f64 {

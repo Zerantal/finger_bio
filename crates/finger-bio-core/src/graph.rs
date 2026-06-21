@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::{
     Feature, GrayImage, MatchConfig, OverlapCorrelation, SimilarityTransform, angle_diff,
-    edge_geometry_score, feature_spread, image_overlap_ncc, match_features, neighbor_consistency,
-    patch_overlap_ratio, ransac_similarity, spectral_distance, transform_residuals,
+    edge_geometry_score, feature_spread, image_overlap_ncc_masked, match_features,
+    neighbor_consistency, patch_overlap_ratio, ransac_similarity, spectral_distance,
+    transform_residuals,
 };
 
 /// Extracted patch evidence used for one pairwise edge measurement.
@@ -15,6 +16,7 @@ use crate::{
 pub struct PatchEvidence<'a> {
     pub index: usize,
     pub enhanced_image: &'a GrayImage,
+    pub foreground: &'a GrayImage,
     pub features: &'a [Feature],
 }
 
@@ -57,7 +59,7 @@ impl Default for EdgeMeasurementConfig {
             min_spread: 8.0,
             min_geometry: 40.0,
             min_neighbor: 0.25,
-            min_correlation: 0.65,
+            min_correlation: 0.60,
             expansion_min_inliers: 2,
             expansion_max_hamming: 64.0,
             expansion_max_spectral: 9_999.0,
@@ -204,9 +206,11 @@ pub fn measure_mosaic_edge(
         && geometry_score >= config.expansion_min_geometry
         && neighbor.ratio >= config.expansion_min_neighbor;
     let overlap = if cheap_base || cheap_expansion {
-        image_overlap_ncc(
+        image_overlap_ncc_masked(
             first.enhanced_image,
+            first.foreground,
             second.enhanced_image,
+            second.foreground,
             ransac.transform,
             config.ncc_step,
         )
@@ -309,7 +313,7 @@ impl Default for EdgeAcceptanceConfig {
             cycle_translation_error: 12.0,
             promote_provisional: true,
             promote_min_inliers: 2,
-            promote_min_correlation: 0.65,
+            promote_min_correlation: 0.60,
             promote_min_spread: 8.0,
             promote_min_geometry: 40.0,
             promote_min_neighbor: 0.25,
@@ -325,7 +329,7 @@ impl Default for EdgeAcceptanceConfig {
             expand_max_spectral: 9_999.0,
             expand_min_geometry: 40.0,
             expand_min_neighbor: 0.25,
-            expand_min_correlation: 0.65,
+            expand_min_correlation: 0.60,
             expand_max_residual: 4.5,
             expand_angle_error_degrees: 8.0,
             expand_translation_error: 12.0,

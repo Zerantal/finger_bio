@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -79,6 +81,9 @@ def compare_outputs(
     report_path: Path,
     rust_runtime: float,
     python_runtime: float,
+    comparison_command: list[str],
+    rust_command: list[str],
+    python_command: list[str],
 ) -> bool:
     rust = read_edges(rust_dir / "pairwise-matches.csv")
     python = read_edges(python_dir / "pairwise-matches.csv")
@@ -109,12 +114,26 @@ def compare_outputs(
         path.read_bytes() == (python_dir / "patches" / path.name).read_bytes()
         for path in rust_patches
     )
-    passed = not discrete_differences and not numeric_violations and patch_bytes_equal
+    rust_visuals = sorted((rust_dir / "descriptors").glob("*.pgm"))
+    python_visuals = sorted((python_dir / "descriptors").glob("*.pgm"))
+    visual_names_equal = [path.name for path in rust_visuals] == [path.name for path in python_visuals]
+    visual_bytes_equal = visual_names_equal and all(
+        path.read_bytes() == (python_dir / "descriptors" / path.name).read_bytes()
+        for path in rust_visuals
+    )
+    passed = (
+        not discrete_differences
+        and not numeric_violations
+        and patch_bytes_equal
+        and visual_bytes_equal
+    )
     lines = [
         "Rust/Python mosaic comparison",
         "=============================",
         "",
         f"patch_bytes_equal: {'yes' if patch_bytes_equal else 'no'}",
+        f"visualization_files: {len(rust_visuals)}/{len(python_visuals)}",
+        f"visualization_bytes_equal: {'yes' if visual_bytes_equal else 'no'}",
         f"rust_edges: {len(rust)}",
         f"python_edges: {len(python)}",
         f"discrete_differences: {len(discrete_differences)}",
@@ -122,6 +141,10 @@ def compare_outputs(
         f"rust_wall_runtime_s: {rust_runtime:.3f}",
         f"python_wall_runtime_s: {python_runtime:.3f}",
         f"result: {'PASS' if passed else 'FAIL'}",
+        "",
+        f"command: {shlex.join(comparison_command)}",
+        f"rust_command: {shlex.join(rust_command)}",
+        f"python_command: {shlex.join(python_command)}",
         "",
         "maximum_numeric_differences:",
     ]
@@ -178,6 +201,9 @@ def main() -> int:
         args.output_dir / "comparison-report.txt",
         rust_runtime,
         python_runtime,
+        ["python3", *sys.argv],
+        rust_command,
+        python_command,
     ) else 1
 
 

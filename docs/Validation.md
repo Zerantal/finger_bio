@@ -31,7 +31,7 @@ python3 tools/ft9201_patch_benchmark.py mosaic-sim \
   --edge-min-geometry 40 \
   --edge-min-neighbor 0.25 \
   --edge-max-residual 4.5 \
-  --edge-min-corr 0.65 \
+  --edge-min-corr 0.60 \
   --edge-base-min-corr 0.75 \
   --spectral-weight 20 \
   --spectral-max-distance 0.8 \
@@ -42,7 +42,7 @@ python3 tools/ft9201_patch_benchmark.py mosaic-sim \
   --expand-min-geometry 40 \
   --expand-min-neighbor 0.25 \
   --expand-max-residual 4.5 \
-  --expand-min-corr 0.65 \
+  --expand-min-corr 0.60 \
   --jobs 16 \
   --chunksize 8 \
   --no-descriptor-visuals
@@ -64,6 +64,12 @@ For every `mosaic-sim` run, collect:
 - `nontrivial_components`
 - `mean_angle_error_deg` and `max_angle_error_deg`
 - `mean_translation_error` and `max_translation_error`
+- `source_capture_coverage` and `source_placed_coverage`
+- `recoverable_coverage`: placed foreground divided by foreground observed by
+  any sampled patch
+- `reconstruction_iou` and `placement_precision`
+- `largest_component_foreground_ratio`
+- `qualified_patch_recall` for patches with at least 10% foreground
 - accepted-edge distribution by `inliers`, `overlap_corr`, `geometry_score`,
   and `neighbor_consistency`
 
@@ -73,11 +79,13 @@ Primary success metric:
 bad_accepted_edges == 0
 ```
 
-Secondary success metrics:
+Secondary success metrics should prioritize fingerprint area rather than raw
+patch count:
 
 ```text
-estimated_patches >= 20/30
-largest_component >= 6
+source_placed_coverage and recoverable_coverage improve without bad edges
+reconstruction_iou remains high
+qualified_patch_recall improves
 max linked-patch error <= 8 px and <= 5 degrees
 ```
 

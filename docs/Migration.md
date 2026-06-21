@@ -144,11 +144,72 @@ diagnostics, ground-truth and estimated mosaics, and `mosaic-report.txt`. Batch
 mode additionally writes the compatible validation summary CSV and aggregate
 report.
 
+`--sample-mode grid` now provides deterministic sliding-window sampling. It
+starts with a patch whose top-left corner is at the source image origin, steps
+right by `--sample-step-x` pixels, and wraps to the next row after reaching the
+rightmost fully in-bounds patch. Each row starts `--sample-step-y` pixels lower.
+`--sample-step` remains as a shared fallback for both axes. Grid mode keeps
+rotations at `0` degrees and defaults the step sizes to the patch width/height
+when not specified. If `--patches` is omitted in grid mode, the sampler now
+walks the full in-bounds extent of the image.
+
+Preprocessing intermediates are retained under `preprocessed/` as foreground
+confidence, normalized, and Gabor-filtered PGMs. Normalized and Gabor
+diagnostics are blended to neutral gray outside the estimated fingerprint
+foreground. Keypoint centers and their 17x17 descriptor neighborhoods must
+meet configurable confidence thresholds, while orientation, response, and
+descriptor values continue to use the unmasked canonical images. This avoids
+changing established descriptor bytes while preventing normalization from
+manufacturing keypoints in flat perimeter regions.
+
+The default diagnostic/verification mask now combines local contrast with
+ridge periodicity at the expected eight-pixel wavelength. Weak mask pixels
+must connect to a strong ridge seed and the result is eroded by two pixels so
+single boundaries and peripheral smudges do not dominate overlap NCC. The
+contrast mask remains the deliberately permissive keypoint proposal mask;
+descriptor bytes therefore remain compatible while final image verification
+uses only mutually supported cleaned foreground. Use `--no-ridge-foreground`
+to compare the earlier contrast-only behavior or
+`--foreground-erosion-radius` to tune the boundary margin.
+
+Local standard deviation is only a signal-quality proxy: genuinely faint ridge
+patches can be rejected along with background. Use `--no-foreground-mask` as a
+control, or tune `--foreground-low-stddev`, `--foreground-high-stddev`,
+`--min-foreground-center`, and `--min-foreground-support` for sensor data.
+The current validated defaults are respectively `5`, `12`, `0.15`, and `0.25`;
+they preserve more low-contrast ridge patches than the initial strict settings
+without increasing bad accepted edges in the 30-run FVC2002 DB3-B batch.
+`patches.csv` records per-patch `foreground_coverage`, and
+`mosaic-report.txt` records the active settings and mean coverage.
+
+Synthetic runs also project cleaned foreground masks back into the known
+source-image coordinate system. `mosaic-report.txt` now records source capture
+and placed coverage, recoverable sampled-foreground coverage, reconstruction
+IoU, placement precision, largest-component foreground mass, and recall among
+patches with at least 10% foreground. The same fields are included in
+`mosaic-batch-summary.csv`; accepted-edge count is retained as a graph
+diagnostic rather than used as a coverage proxy.
+
+Masked NCC candidate, promotion, and expansion defaults are `0.60`; the
+strong-edge correlation requirement remains `0.75`. This admits borderline
+but mutually supported foreground overlaps without weakening the initial graph
+anchors.
+
+When descriptor visuals are enabled, `descriptors/`
+contains the canonical grayscale Python-compatible PGMs plus annotated colour
+PNGs:
+
+- keypoint markers vary from red to green with coherence, with cyan ridge
+  orientation strokes;
+- descriptor bits use blue for zero, amber for one, and gray for padding;
+- spectral coefficients use a perceptually ordered violet/teal/yellow palette.
+
 Rust uses a deterministic seeded ChaCha RNG rather than Python's Mersenne
 Twister. A seed is reproducible within the Rust implementation, but does not
-select byte-identical patches to the same Python seed. Descriptor visualization
-contact sheets remain available from the Python reference tool and have not
-been migrated.
+select byte-identical patches to the same Python seed. Rust now emits the same
+feature overlays, descriptor-bit contact sheets, and spectral contact sheets as
+Python for `mosaic-sim`; batch mode can enable them with
+`--descriptor-visuals`.
 
 ### Exact Rust/Python Comparison
 
@@ -164,10 +225,10 @@ python3 tools/compare_mosaic_implementations.py \
 
 Rust first writes a full-precision `patch-corpus.csv` and the sampled RAW
 patches. Python replays that exact corpus instead of using its own RNG. The
-harness verifies patch bytes, every discrete edge/graph field, and all numeric
-pairwise diagnostics, then writes `comparison-report.txt` with differences and
-wall-clock runtimes. A four-patch smoke test currently passes with zero discrete
-or numeric differences.
+harness verifies patch bytes, visualization PGM bytes, every discrete edge/graph
+field, and all numeric pairwise diagnostics, then writes
+`comparison-report.txt` with differences and wall-clock runtimes. Current smoke
+tests pass with byte-identical visualization files and zero edge differences.
 
 ## Compatibility Policy
 

@@ -12,7 +12,7 @@ pub mod preprocess;
 
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
-    extract_features,
+    ForegroundConfig, extract_features,
 };
 pub use graph::{
     EdgeAcceptanceConfig, EdgeMeasurementConfig, MosaicEdge, PatchEvidence, apply_edge_acceptance,
@@ -23,11 +23,12 @@ pub use image::{GrayImage, ImageError};
 pub use matching::{
     FeatureMatch, MatchConfig, NeighborConsistency, OverlapCorrelation, RansacResult,
     SimilarityTransform, angle_diff, axial_angle_delta, edge_geometry_score, feature_spread,
-    image_overlap_ncc, match_features, neighbor_consistency, patch_overlap_ratio,
-    ransac_similarity, spectral_distance, transform_residuals,
+    image_overlap_ncc, image_overlap_ncc_masked, match_features, neighbor_consistency,
+    patch_overlap_ratio, ransac_similarity, spectral_distance, transform_residuals,
 };
 pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,
+    apply_confidence, foreground_confidence, ridge_foreground_confidence,
 };
 
 /// Dimensions of an 8-bit grayscale fingerprint image.

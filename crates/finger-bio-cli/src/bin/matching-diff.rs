@@ -55,11 +55,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         PatchEvidence {
             index: 0,
             enhanced_image: &first.gabor,
+            foreground: &first.foreground,
             features: &first.features,
         },
         PatchEvidence {
             index: 1,
             enhanced_image: &second.gabor,
+            foreground: &second.foreground,
             features: &second.features,
         },
         measurement_config,

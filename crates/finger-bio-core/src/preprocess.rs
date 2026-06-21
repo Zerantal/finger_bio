@@ -6,6 +6,7 @@
     clippy::cast_sign_loss
 )]
 
+use std::collections::VecDeque;
 use std::error::Error;
 use std::f64::consts::PI;
 use std::fmt;
@@ -33,6 +34,18 @@ impl ScalarField {
     #[must_use]
     pub fn into_values(self) -> Vec<f64> {
         self.values
+    }
+
+    /// Render a field expected to contain values in `[0, 1]` as grayscale.
+    #[must_use]
+    pub fn unit_image(&self) -> GrayImage {
+        image_from_pixels(
+            self.dimensions,
+            self.values
+                .iter()
+                .map(|value| clamp_u8(value * 255.0))
+                .collect(),
+        )
     }
 }
 
@@ -263,6 +276,224 @@ pub fn local_standardize(image: &GrayImage, radius: usize, target_stddev: f64) -
 #[must_use]
 pub fn local_standardize_default(image: &GrayImage) -> GrayImage {
     local_standardize(image, 7, 48.0)
+}
+
+/// Estimate soft fingerprint foreground confidence from original-image texture.
+///
+/// Local standard deviation below `low_stddev` maps to zero and values above
+/// `high_stddev` map to one. The confidence field is then box-smoothed.
+#[must_use]
+pub fn foreground_confidence(
+    image: &GrayImage,
+    radius: usize,
+    low_stddev: f64,
+    high_stddev: f64,
+    smooth_radius: usize,
+) -> ScalarField {
+    let (_, stddevs) = local_stats(image, radius);
+    let span = (high_stddev - low_stddev).max(f64::EPSILON);
+    let confidence: Vec<_> = stddevs
+        .iter()
+        .map(|stddev| ((stddev - low_stddev) / span).clamp(0.0, 1.0))
+        .collect();
+    ScalarField {
+        dimensions: image.dimensions(),
+        values: smooth_field(image.dimensions(), &confidence, smooth_radius),
+    }
+}
+
+/// Refine contrast-based foreground confidence with fingerprint ridge periodicity.
+///
+/// A fingerprint produces alternating correlation at half a ridge wavelength and
+/// positive correlation at a full wavelength. Isolated edges and broad smudges
+/// can have high local contrast, but do not normally exhibit that pattern. Weak
+/// pixels are retained only when connected to a strong ridge seed, after which a
+/// small erosion keeps descriptor centres away from the foreground boundary.
+#[must_use]
+pub fn ridge_foreground_confidence(
+    image: &GrayImage,
+    radius: usize,
+    low_stddev: f64,
+    high_stddev: f64,
+    smooth_radius: usize,
+    erosion_radius: usize,
+) -> ScalarField {
+    let dimensions = image.dimensions();
+    let contrast = foreground_confidence(image, radius, low_stddev, high_stddev, 0);
+    let standardized = local_standardize_default(image);
+    let orientation = orientation_and_coherence_default(&standardized);
+    let periodicity: Vec<_> = (0..dimensions.height)
+        .flat_map(|y| {
+            let standardized = &standardized;
+            let orientation = &orientation;
+            (0..dimensions.width).map(move |x| {
+                ridge_periodicity(
+                    standardized,
+                    x,
+                    y,
+                    orientation.orientations[y * dimensions.width + x],
+                )
+            })
+        })
+        .collect();
+    let periodicity = smooth_field(dimensions, &periodicity, 3);
+    let combined: Vec<_> = contrast
+        .values()
+        .iter()
+        .zip(&periodicity)
+        .map(|(contrast, periodicity)| contrast * periodicity)
+        .collect();
+    let connected = seeded_foreground(dimensions, &combined, 0.06, 0.30);
+    let eroded = erode_mask(dimensions, &connected, erosion_radius);
+    let connected_confidence: Vec<_> = combined
+        .iter()
+        .zip(&connected)
+        .map(|(confidence, keep)| if *keep { *confidence } else { 0.0 })
+        .collect();
+    let smoothed = smooth_field(dimensions, &connected_confidence, smooth_radius);
+    ScalarField {
+        dimensions,
+        values: smoothed
+            .into_iter()
+            .zip(eroded)
+            .map(|(confidence, keep)| if keep { confidence } else { 0.0 })
+            .collect(),
+    }
+}
+
+fn ridge_periodicity(image: &GrayImage, x: usize, y: usize, ridge_angle: f64) -> f64 {
+    const HALF_WAVELENGTH: usize = 4;
+    const WAVELENGTH: usize = 8;
+    const EXTENT: isize = 12;
+    let normal_x = -ridge_angle.sin();
+    let normal_y = ridge_angle.cos();
+    let ridge_x = ridge_angle.cos();
+    let ridge_y = ridge_angle.sin();
+    let mut score = 0.0;
+    let mut tracks = 0;
+    for track in [-3.0, 0.0, 3.0] {
+        let values: Vec<_> = (-EXTENT..=EXTENT)
+            .map(|offset| {
+                sample_bilinear_clamped(
+                    image,
+                    x as f64 + normal_x * offset as f64 + ridge_x * track,
+                    y as f64 + normal_y * offset as f64 + ridge_y * track,
+                ) - 128.0
+            })
+            .collect();
+        let half = sequence_correlation(&values, HALF_WAVELENGTH);
+        let full = sequence_correlation(&values, WAVELENGTH);
+        score += ((full - half) * 0.5).clamp(0.0, 1.0);
+        tracks += 1;
+    }
+    let alternating = score / f64::from(tracks);
+    ((alternating - 0.03) / 0.32).clamp(0.0, 1.0)
+}
+
+fn sequence_correlation(values: &[f64], lag: usize) -> f64 {
+    let count = values.len().saturating_sub(lag);
+    if count < 2 {
+        return 0.0;
+    }
+    let first_mean = values[..count].iter().sum::<f64>() / count as f64;
+    let second_mean = values[lag..].iter().sum::<f64>() / count as f64;
+    let mut covariance = 0.0;
+    let mut first_variance = 0.0;
+    let mut second_variance = 0.0;
+    for index in 0..count {
+        let first = values[index] - first_mean;
+        let second = values[index + lag] - second_mean;
+        covariance += first * second;
+        first_variance += first * first;
+        second_variance += second * second;
+    }
+    let denominator = (first_variance * second_variance).sqrt();
+    if denominator <= f64::EPSILON {
+        0.0
+    } else {
+        covariance / denominator
+    }
+}
+
+fn sample_bilinear_clamped(image: &GrayImage, x: f64, y: f64) -> f64 {
+    let x = x.clamp(0.0, (image.width() - 1) as f64);
+    let y = y.clamp(0.0, (image.height() - 1) as f64);
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(image.width() - 1);
+    let y1 = (y0 + 1).min(image.height() - 1);
+    let fraction_x = x - x0 as f64;
+    let fraction_y = y - y0 as f64;
+    let top = f64::from(image.pixels()[y0 * image.width() + x0]) * (1.0 - fraction_x)
+        + f64::from(image.pixels()[y0 * image.width() + x1]) * fraction_x;
+    let bottom = f64::from(image.pixels()[y1 * image.width() + x0]) * (1.0 - fraction_x)
+        + f64::from(image.pixels()[y1 * image.width() + x1]) * fraction_x;
+    top * (1.0 - fraction_y) + bottom * fraction_y
+}
+
+fn seeded_foreground(
+    dimensions: ImageDimensions,
+    confidence: &[f64],
+    weak_threshold: f64,
+    strong_threshold: f64,
+) -> Vec<bool> {
+    let mut keep = vec![false; confidence.len()];
+    let mut queue = VecDeque::new();
+    for (index, value) in confidence.iter().enumerate() {
+        if *value >= strong_threshold {
+            keep[index] = true;
+            queue.push_back(index);
+        }
+    }
+    while let Some(index) = queue.pop_front() {
+        let x = index % dimensions.width;
+        let y = index / dimensions.width;
+        for yy in y.saturating_sub(1)..=(y + 1).min(dimensions.height - 1) {
+            for xx in x.saturating_sub(1)..=(x + 1).min(dimensions.width - 1) {
+                let neighbor = yy * dimensions.width + xx;
+                if !keep[neighbor] && confidence[neighbor] >= weak_threshold {
+                    keep[neighbor] = true;
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+    }
+    keep
+}
+
+fn erode_mask(dimensions: ImageDimensions, mask: &[bool], radius: usize) -> Vec<bool> {
+    if radius == 0 {
+        return mask.to_vec();
+    }
+    let mut eroded = vec![false; mask.len()];
+    for y in radius..dimensions.height.saturating_sub(radius) {
+        for x in radius..dimensions.width.saturating_sub(radius) {
+            eroded[y * dimensions.width + x] = (y - radius..=y + radius)
+                .all(|yy| (x - radius..=x + radius).all(|xx| mask[yy * dimensions.width + xx]));
+        }
+    }
+    eroded
+}
+
+/// Blend pixels toward neutral gray according to a unit confidence field.
+///
+/// # Panics
+///
+/// Panics when the confidence field dimensions differ from the image.
+#[must_use]
+pub fn apply_confidence(image: &GrayImage, confidence: &ScalarField) -> GrayImage {
+    assert_eq!(image.dimensions(), confidence.dimensions());
+    image_from_pixels(
+        image.dimensions(),
+        image
+            .pixels()
+            .iter()
+            .zip(confidence.values())
+            .map(|(pixel, weight)| {
+                clamp_u8(128.0 + (f64::from(*pixel) - 128.0) * weight.clamp(0.0, 1.0))
+            })
+            .collect(),
+    )
 }
 
 /// Sharpen an image by subtracting a local mean.
@@ -566,6 +797,29 @@ fn local_stats(image: &GrayImage, radius: usize) -> (Vec<f64>, Vec<f64>) {
     (means, stddevs)
 }
 
+fn smooth_field(dimensions: ImageDimensions, values: &[f64], radius: usize) -> Vec<f64> {
+    let mut smoothed = Vec::with_capacity(values.len());
+    for y in 0..dimensions.height {
+        let y_start = y.saturating_sub(radius);
+        let y_end = y.saturating_add(radius).min(dimensions.height - 1);
+        for x in 0..dimensions.width {
+            let x_start = x.saturating_sub(radius);
+            let x_end = x.saturating_add(radius).min(dimensions.width - 1);
+            let mut total = 0.0;
+            let mut count = 0_usize;
+            for yy in y_start..=y_end {
+                let row = yy * dimensions.width;
+                for xx in x_start..=x_end {
+                    total += values[row + xx];
+                    count += 1;
+                }
+            }
+            smoothed.push(total / count as f64);
+        }
+    }
+    smoothed
+}
+
 fn stretch_validated(image: &GrayImage, low_percentile: f64, high_percentile: f64) -> GrayImage {
     let low = percentile(image.pixels(), low_percentile);
     let high = percentile(image.pixels(), high_percentile);
@@ -674,6 +928,74 @@ mod tests {
         assert!(
             (kernel.values().iter().map(|value| value.abs()).sum::<f64>() - 1.0).abs() < 1.0e-12
         );
+    }
+
+    #[test]
+    fn foreground_confidence_separates_flat_and_textured_regions() {
+        let dimensions = ImageDimensions {
+            width: 16,
+            height: 16,
+        };
+        let pixels = (0..dimensions.height)
+            .flat_map(|y| {
+                (0..dimensions.width).map(move |x| {
+                    if x < 8 {
+                        128
+                    } else if (x + y) % 2 == 0 {
+                        80
+                    } else {
+                        176
+                    }
+                })
+            })
+            .collect();
+        let image = GrayImage::new(dimensions, pixels).unwrap();
+        let confidence = foreground_confidence(&image, 2, 5.0, 20.0, 0);
+
+        assert!(confidence.values()[3 * dimensions.width + 3].abs() < f64::EPSILON);
+        assert!((confidence.values()[8 * dimensions.width + 12] - 1.0).abs() < f64::EPSILON);
+
+        let masked = apply_confidence(&image, &confidence);
+        assert_eq!(masked.pixels()[3 * dimensions.width + 3], 128);
+        assert_eq!(masked.pixels()[8 * dimensions.width + 12], 80);
+    }
+
+    #[test]
+    fn ridge_foreground_rejects_an_isolated_step_edge() {
+        let dimensions = ImageDimensions {
+            width: 48,
+            height: 48,
+        };
+        let ridges = GrayImage::new(
+            dimensions,
+            (0..dimensions.height)
+                .flat_map(|_| {
+                    (0..dimensions.width).map(|x| match x % 8 {
+                        0..=1 => 68,
+                        2..=5 => 128,
+                        _ => 188,
+                    })
+                })
+                .collect(),
+        )
+        .unwrap();
+        let edge = GrayImage::new(
+            dimensions,
+            (0..dimensions.height)
+                .flat_map(|_| (0..dimensions.width).map(|x| if x < 24 { 68 } else { 188 }))
+                .collect(),
+        )
+        .unwrap();
+
+        let ridge_mask = ridge_foreground_confidence(&ridges, 7, 5.0, 12.0, 2, 2);
+        let edge_mask = ridge_foreground_confidence(&edge, 7, 5.0, 12.0, 2, 2);
+        let ridge_coverage =
+            ridge_mask.values().iter().sum::<f64>() / ridge_mask.values().len() as f64;
+        let edge_coverage =
+            edge_mask.values().iter().sum::<f64>() / edge_mask.values().len() as f64;
+
+        assert!(ridge_coverage > 0.25);
+        assert!(edge_coverage < ridge_coverage * 0.1);
     }
 
     #[test]

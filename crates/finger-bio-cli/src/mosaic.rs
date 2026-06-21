@@ -16,10 +16,11 @@ use std::time::Instant;
 
 use clap::{Args, ValueEnum};
 use finger_bio_core::{
-    DescriptorMode, EdgeAcceptanceConfig, EdgeMeasurementConfig, Feature, FeatureConfig, GrayImage,
-    ImageDimensions, MatchConfig, MosaicEdge, PatchEvidence, SimilarityTransform,
-    apply_edge_acceptance, connected_components, extract_features, measure_mosaic_edge,
-    transform_angle_error_degrees, transform_translation_error,
+    DescriptorMode, EdgeAcceptanceConfig, EdgeMeasurementConfig, Feature, FeatureConfig,
+    ForegroundConfig, GrayImage, ImageDimensions, MatchConfig, MosaicEdge, PatchEvidence,
+    SimilarityTransform, apply_edge_acceptance, connected_components, extract_features,
+    measure_mosaic_edge, ridge_foreground_confidence, transform_angle_error_degrees,
+    transform_translation_error,
 };
 use rand::prelude::*;
 use rand_distr::{Distribution, Normal};
@@ -31,6 +32,7 @@ type AppResult<T> = Result<T, AppError>;
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum SampleMode {
     Clustered,
+    Grid,
     #[default]
     Random,
 }
@@ -60,10 +62,19 @@ pub struct MosaicOptions {
     /// Fingerprint dataset directories or image files.
     #[arg(required = true)]
     inputs: Vec<PathBuf>,
-    #[arg(long, default_value_t = 30)]
-    patches: usize,
+    #[arg(long)]
+    patches: Option<usize>,
     #[arg(long, value_enum, default_value_t = SampleMode::Random)]
     sample_mode: SampleMode,
+    /// Shared step size fallback for `grid` sampling.
+    #[arg(long)]
+    sample_step: Option<usize>,
+    /// Horizontal step size in pixels for `grid` sampling.
+    #[arg(long)]
+    sample_step_x: Option<usize>,
+    /// Vertical step size in pixels for `grid` sampling.
+    #[arg(long)]
+    sample_step_y: Option<usize>,
     #[arg(long, default_value_t = 24.0)]
     center_jitter: f64,
     #[arg(long, default_value_t = 25.0)]
@@ -92,6 +103,25 @@ pub struct MosaicOptions {
     min_coherence: f64,
     #[arg(long, default_value_t = 10)]
     border: usize,
+    #[arg(long)]
+    no_foreground_mask: bool,
+    /// Use only local contrast for foreground segmentation.
+    #[arg(long)]
+    no_ridge_foreground: bool,
+    #[arg(long, default_value_t = 7)]
+    foreground_radius: usize,
+    #[arg(long, default_value_t = 5.0)]
+    foreground_low_stddev: f64,
+    #[arg(long, default_value_t = 12.0)]
+    foreground_high_stddev: f64,
+    #[arg(long, default_value_t = 2)]
+    foreground_smooth_radius: usize,
+    #[arg(long, default_value_t = 2)]
+    foreground_erosion_radius: usize,
+    #[arg(long, default_value_t = 0.15)]
+    min_foreground_center: f64,
+    #[arg(long, default_value_t = 0.25)]
+    min_foreground_support: f64,
     #[arg(long, default_value_t = 84)]
     max_distance: usize,
     #[arg(long, default_value_t = 0.85)]
@@ -118,7 +148,7 @@ pub struct MosaicOptions {
     edge_min_geometry: f64,
     #[arg(long, default_value_t = 0.25)]
     edge_min_neighbor: f64,
-    #[arg(long, default_value_t = 0.65)]
+    #[arg(long, default_value_t = 0.60)]
     edge_min_corr: f64,
     #[arg(long, default_value_t = 0.75)]
     edge_base_min_corr: f64,
@@ -138,7 +168,7 @@ pub struct MosaicOptions {
     no_promote_provisional: bool,
     #[arg(long, default_value_t = 2)]
     promote_min_inliers: usize,
-    #[arg(long, default_value_t = 0.65)]
+    #[arg(long, default_value_t = 0.60)]
     promote_min_corr: f64,
     #[arg(long, default_value_t = 8.0)]
     promote_min_spread: f64,
@@ -172,7 +202,7 @@ pub struct MosaicOptions {
     expand_min_geometry: f64,
     #[arg(long, default_value_t = 0.25)]
     expand_min_neighbor: f64,
-    #[arg(long, default_value_t = 0.65)]
+    #[arg(long, default_value_t = 0.60)]
     expand_min_corr: f64,
     #[arg(long, default_value_t = 4.5)]
     expand_max_residual: f64,
@@ -199,9 +229,13 @@ pub struct MosaicOptions {
     audit_max_translation: f64,
     #[arg(long)]
     no_place_components: bool,
-    /// Compatibility flag; descriptor visual sheets are not emitted by Rust yet.
+    /// Suppress feature, descriptor-bit, and spectral visualization sheets.
     #[arg(long)]
     no_descriptor_visuals: bool,
+    #[arg(long)]
+    descriptor_visuals: bool,
+    #[arg(long, default_value_t = 32)]
+    descriptor_visual_limit: usize,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -252,7 +286,11 @@ struct RawPatch {
 
 struct MosaicPatch {
     raw: RawPatch,
+    foreground: GrayImage,
+    foreground_coverage: f64,
+    normalized: GrayImage,
     enhanced: GrayImage,
+    gabor_visual: GrayImage,
     features: Vec<Feature>,
 }
 
@@ -261,7 +299,20 @@ struct SimulationResult {
     edges: Vec<MosaicEdge>,
     poses: Vec<Option<SimilarityTransform>>,
     ground_truth: Vec<SimilarityTransform>,
+    coverage: CoverageMetrics,
     runtime_seconds: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CoverageMetrics {
+    source_capture_coverage: f64,
+    source_placed_coverage: f64,
+    recoverable_coverage: f64,
+    reconstruction_iou: f64,
+    placement_precision: f64,
+    largest_component_foreground_ratio: f64,
+    qualified_patches: usize,
+    placed_qualified_patches: usize,
 }
 
 pub fn run_sim_command(arguments: &MosaicSimArgs) -> AppResult<()> {
@@ -291,6 +342,14 @@ pub fn run_sim_command(arguments: &MosaicSimArgs) -> AppResult<()> {
         "estimated patches: {}/{}",
         result.poses.iter().flatten().count(),
         result.patches.len()
+    );
+    println!(
+        "source fingerprint coverage: captured={:.3} placed={:.3}",
+        result.coverage.source_capture_coverage, result.coverage.source_placed_coverage
+    );
+    println!(
+        "recoverable coverage: {:.3}",
+        result.coverage.recoverable_coverage
     );
     println!("jobs: {}", arguments.options.jobs);
     println!("runtime_s: {:.2}", result.runtime_seconds);
@@ -375,11 +434,26 @@ pub fn run_batch_command(arguments: &MosaicBatchArgs) -> AppResult<()> {
 }
 
 fn validate_options(options: &MosaicOptions) -> AppResult<()> {
-    if options.patches < 2 || options.patch_width == 0 || options.patch_height == 0 {
-        return Err("patch count must be at least 2 and dimensions must be positive".into());
+    if options.patch_width == 0 || options.patch_height == 0 {
+        return Err("patch dimensions must be positive".into());
     }
     if options.jobs == 0 || options.chunksize == 0 {
         return Err("jobs and chunksize must be positive".into());
+    }
+    if let Some(patches) = options.patches {
+        let minimum = if matches!(options.sample_mode, SampleMode::Grid) {
+            1
+        } else {
+            2
+        };
+        if patches < minimum {
+            return Err(format!("patch count must be at least {minimum}").into());
+        }
+    }
+    if matches!(options.sample_mode, SampleMode::Grid)
+        && (options.sample_step_x() == 0 || options.sample_step_y() == 0)
+    {
+        return Err("grid sample steps must be positive".into());
     }
     if matches!(options.sample_mode, SampleMode::Random)
         && options.rotation_max <= options.rotation_min
@@ -412,7 +486,11 @@ fn run_simulation(
                 let extraction = extract_features(&raw.image, feature_config)?;
                 Ok(MosaicPatch {
                     raw,
+                    foreground: extraction.foreground,
+                    foreground_coverage: extraction.foreground_coverage,
+                    normalized: extraction.normalized,
                     enhanced: extraction.gabor,
+                    gabor_visual: extraction.gabor_masked,
                     features: extraction.features,
                 })
             })
@@ -431,11 +509,13 @@ fn run_simulation(
                     PatchEvidence {
                         index: *first,
                         enhanced_image: &patches[*first].enhanced,
+                        foreground: &patches[*first].foreground,
                         features: &patches[*first].features,
                     },
                     PatchEvidence {
                         index: *second,
                         enhanced_image: &patches[*second].enhanced,
+                        foreground: &patches[*second].foreground,
                         features: &patches[*second].features,
                     },
                     measurement,
@@ -458,14 +538,23 @@ fn run_simulation(
         &ground_truth,
         !options.no_place_components,
     );
+    let coverage = coverage_metrics(
+        &source_image,
+        &patches,
+        &poses,
+        &ground_truth,
+        &edges,
+        options,
+    );
     let result = SimulationResult {
         patches,
         edges,
         poses,
         ground_truth,
+        coverage,
         runtime_seconds: started.elapsed().as_secs_f64(),
     };
-    write_run_outputs(output_dir, &result, options)?;
+    write_run_outputs(output_dir, &result, options, batch_defaults)?;
     Ok(result)
 }
 
@@ -477,6 +566,17 @@ fn feature_config(options: &MosaicOptions) -> FeatureConfig {
         border: options.border,
         nonmax_radius: 4,
         descriptor_mode: options.descriptor_mode.into(),
+        foreground: ForegroundConfig {
+            enabled: !options.no_foreground_mask,
+            ridge_filter: !options.no_ridge_foreground,
+            radius: options.foreground_radius,
+            low_stddev: options.foreground_low_stddev,
+            high_stddev: options.foreground_high_stddev,
+            smooth_radius: options.foreground_smooth_radius,
+            erosion_radius: options.foreground_erosion_radius,
+            min_center_confidence: options.min_foreground_center,
+            min_descriptor_support: options.min_foreground_support,
+        },
     }
 }
 
@@ -668,6 +768,12 @@ fn sample_patches(
     seed: u64,
 ) -> AppResult<Vec<RawPatch>> {
     let mut rng = StdRng::seed_from_u64(seed);
+    let grid_positions = if matches!(options.sample_mode, SampleMode::Grid) {
+        Some(grid_centers(options, image)?)
+    } else {
+        None
+    };
+    let patch_count = options.patch_count(grid_positions.as_deref());
     let diagonal = (options.patch_width as f64).hypot(options.patch_height as f64);
     let margin = (diagonal / 2.0
         + if matches!(options.sample_mode, SampleMode::Clustered) {
@@ -688,14 +794,29 @@ fn sample_patches(
     let noise = (options.noise > 0.0)
         .then(|| Normal::new(0.0, options.noise))
         .transpose()?;
-    let mut patches = Vec::with_capacity(options.patches);
-    for index in 0..options.patches {
+    let mut patches = Vec::with_capacity(patch_count);
+    for index in 0..patch_count {
         let (center_x, center_y, rotation_degrees) = match options.sample_mode {
             SampleMode::Clustered => (
                 base.0 + rng.gen_range(-options.center_jitter..options.center_jitter),
                 base.1 + rng.gen_range(-options.center_jitter..options.center_jitter),
                 rng.gen_range(-options.rotation_jitter..options.rotation_jitter),
             ),
+            SampleMode::Grid => {
+                let (center_x, center_y) = grid_positions
+                    .as_ref()
+                    .and_then(|centers| centers.get(index))
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "grid sampler could only place {} patches in {} but {} were requested",
+                            grid_positions.as_ref().map_or(0, Vec::len),
+                            source.path.display(),
+                            patch_count
+                        )
+                    })?;
+                (center_x, center_y, 0.0)
+            }
             SampleMode::Random => {
                 let center = valid_center(image, margin, &mut rng);
                 (
@@ -739,6 +860,52 @@ fn valid_center(image: &GrayImage, margin: f64, rng: &mut StdRng) -> (f64, f64) 
         rng.gen_range(margin..image.width() as f64 - margin),
         rng.gen_range(margin..image.height() as f64 - margin),
     )
+}
+
+impl MosaicOptions {
+    fn patch_count(&self, grid_centers: Option<&[(f64, f64)]>) -> usize {
+        self.patches.unwrap_or_else(|| {
+            if matches!(self.sample_mode, SampleMode::Grid) {
+                grid_centers.map_or(0, <[_]>::len)
+            } else {
+                30
+            }
+        })
+    }
+
+    fn sample_step_x(&self) -> usize {
+        self.sample_step_x
+            .or(self.sample_step)
+            .unwrap_or(self.patch_width)
+    }
+
+    fn sample_step_y(&self) -> usize {
+        self.sample_step_y
+            .or(self.sample_step)
+            .unwrap_or(self.patch_height)
+    }
+}
+
+fn grid_centers(options: &MosaicOptions, image: &GrayImage) -> AppResult<Vec<(f64, f64)>> {
+    if image.width() < options.patch_width || image.height() < options.patch_height {
+        return Err("source image is smaller than the requested patch size".into());
+    }
+    let step_x = options.sample_step_x();
+    let step_y = options.sample_step_y();
+    let half_width = (options.patch_width - 1) as f64 / 2.0;
+    let half_height = (options.patch_height - 1) as f64 / 2.0;
+    let max_x = image.width() - options.patch_width;
+    let max_y = image.height() - options.patch_height;
+    let mut centers = Vec::new();
+    for origin_y in (0..=max_y).step_by(step_y) {
+        for origin_x in (0..=max_x).step_by(step_x) {
+            centers.push((origin_x as f64 + half_width, origin_y as f64 + half_height));
+            if options.patches.is_some_and(|limit| centers.len() == limit) {
+                return Ok(centers);
+            }
+        }
+    }
+    Ok(centers)
 }
 
 fn sample_patch(
@@ -849,13 +1016,144 @@ fn build_poses(
     poses
 }
 
+fn coverage_metrics(
+    source: &GrayImage,
+    patches: &[MosaicPatch],
+    poses: &[Option<SimilarityTransform>],
+    ground_truth: &[SimilarityTransform],
+    edges: &[MosaicEdge],
+    options: &MosaicOptions,
+) -> CoverageMetrics {
+    const QUALIFIED_FOREGROUND: f64 = 0.10;
+    let source_foreground = ridge_foreground_confidence(
+        source,
+        options.foreground_radius,
+        options.foreground_low_stddev,
+        options.foreground_high_stddev,
+        options.foreground_smooth_radius,
+        options.foreground_erosion_radius,
+    );
+    let truth_poses: Vec<_> = ground_truth.iter().copied().map(Some).collect();
+    let sampled_union = foreground_union(source.dimensions(), patches, &truth_poses);
+    let placed_union = foreground_union(source.dimensions(), patches, poses);
+    let selected_truth: Vec<_> = ground_truth
+        .iter()
+        .zip(poses)
+        .map(|(truth, pose)| pose.map(|_| *truth))
+        .collect();
+    let selected_truth_union = foreground_union(source.dimensions(), patches, &selected_truth);
+    let source_mass = source_foreground.values().iter().sum::<f64>();
+    let sampled_mass = sampled_union.iter().sum::<f64>();
+    let placed_mass = placed_union.iter().sum::<f64>();
+    let source_capture = soft_intersection(source_foreground.values(), &sampled_union);
+    let source_placed = soft_intersection(source_foreground.values(), &placed_union);
+    let selected_intersection = soft_intersection(&selected_truth_union, &placed_union);
+    let selected_union = soft_union(&selected_truth_union, &placed_union);
+    let components = connected_components(patches.len(), edges);
+    let largest_component_mass = components
+        .iter()
+        .map(|component| {
+            let component_poses: Vec<_> = ground_truth
+                .iter()
+                .enumerate()
+                .map(|(index, truth)| component.contains(&index).then_some(*truth))
+                .collect();
+            foreground_union(source.dimensions(), patches, &component_poses)
+                .iter()
+                .sum::<f64>()
+        })
+        .reduce(f64::max)
+        .unwrap_or(0.0);
+    let qualified_patches = patches
+        .iter()
+        .filter(|patch| patch.foreground_coverage >= QUALIFIED_FOREGROUND)
+        .count();
+    let placed_qualified_patches = patches
+        .iter()
+        .zip(poses)
+        .filter(|(patch, pose)| pose.is_some() && patch.foreground_coverage >= QUALIFIED_FOREGROUND)
+        .count();
+    CoverageMetrics {
+        source_capture_coverage: safe_ratio(source_capture, source_mass),
+        source_placed_coverage: safe_ratio(source_placed, source_mass),
+        recoverable_coverage: safe_ratio(
+            soft_intersection(&sampled_union, &placed_union),
+            sampled_mass,
+        ),
+        reconstruction_iou: safe_ratio(selected_intersection, selected_union),
+        placement_precision: safe_ratio(source_placed, placed_mass),
+        largest_component_foreground_ratio: safe_ratio(largest_component_mass, sampled_mass),
+        qualified_patches,
+        placed_qualified_patches,
+    }
+}
+
+fn foreground_union(
+    dimensions: ImageDimensions,
+    patches: &[MosaicPatch],
+    poses: &[Option<SimilarityTransform>],
+) -> Vec<f64> {
+    let mut output = vec![0.0_f64; dimensions.pixel_count()];
+    for (patch, pose) in patches.iter().zip(poses) {
+        let Some(pose) = pose else { continue };
+        for y in 0..patch.foreground.height() {
+            for x in 0..patch.foreground.width() {
+                let confidence =
+                    f64::from(patch.foreground.pixels()[y * patch.foreground.width() + x]) / 255.0;
+                if confidence <= 0.0 {
+                    continue;
+                }
+                let (mapped_x, mapped_y) = pose.transform_point(x as f64, y as f64);
+                let target_x = mapped_x.round_ties_even() as isize;
+                let target_y = mapped_y.round_ties_even() as isize;
+                if target_x >= 0
+                    && target_y >= 0
+                    && target_x < dimensions.width as isize
+                    && target_y < dimensions.height as isize
+                {
+                    let index = target_y as usize * dimensions.width + target_x as usize;
+                    output[index] = output[index].max(confidence);
+                }
+            }
+        }
+    }
+    output
+}
+
+fn soft_intersection(first: &[f64], second: &[f64]) -> f64 {
+    first
+        .iter()
+        .zip(second)
+        .map(|(first, second)| first.min(*second))
+        .sum()
+}
+
+fn soft_union(first: &[f64], second: &[f64]) -> f64 {
+    first
+        .iter()
+        .zip(second)
+        .map(|(first, second)| first.max(*second))
+        .sum()
+}
+
+fn safe_ratio(numerator: f64, denominator: f64) -> f64 {
+    if denominator <= f64::EPSILON {
+        0.0
+    } else {
+        numerator / denominator
+    }
+}
+
 fn write_run_outputs(
     output: &Path,
     result: &SimulationResult,
     options: &MosaicOptions,
+    batch_defaults: bool,
 ) -> AppResult<()> {
     let patch_dir = output.join("patches");
+    let preprocessed_dir = output.join("preprocessed");
     fs::create_dir_all(&patch_dir)?;
+    fs::create_dir_all(&preprocessed_dir)?;
     for patch in &result.patches {
         fs::write(
             patch_dir.join(format!("{}.raw", patch.raw.name)),
@@ -865,6 +1163,24 @@ fn write_run_outputs(
             .raw
             .image
             .save_pgm(patch_dir.join(format!("{}.pgm", patch.raw.name)))?;
+        patch
+            .normalized
+            .save_pgm(preprocessed_dir.join(format!("{}-normalized.pgm", patch.raw.name)))?;
+        patch
+            .gabor_visual
+            .save_pgm(preprocessed_dir.join(format!("{}-gabor.pgm", patch.raw.name)))?;
+        patch
+            .foreground
+            .save_pgm(preprocessed_dir.join(format!("{}-foreground.pgm", patch.raw.name)))?;
+    }
+    let descriptor_visuals =
+        !options.no_descriptor_visuals && (options.descriptor_visuals || !batch_defaults);
+    if descriptor_visuals {
+        let descriptor_dir = output.join("descriptors");
+        fs::create_dir_all(&descriptor_dir)?;
+        for patch in &result.patches {
+            write_feature_visualizations(patch, &descriptor_dir, options.descriptor_visual_limit)?;
+        }
     }
     write_patch_corpus(output, result)?;
     let ground_truth: Vec<_> = result.ground_truth.iter().copied().map(Some).collect();
@@ -873,8 +1189,358 @@ fn write_run_outputs(
     render_mosaic(&result.patches, &result.poses)?.save_pgm(output.join("mosaic-estimated.pgm"))?;
     write_patches_csv(output, result)?;
     write_edges_csv(output, result)?;
-    write_report(output, result, options)?;
+    write_report(output, result, options, descriptor_visuals)?;
     Ok(())
+}
+
+fn write_feature_visualizations(
+    patch: &MosaicPatch,
+    output: &Path,
+    maximum_tiles: usize,
+) -> AppResult<()> {
+    draw_features(&patch.raw.image, &patch.features)
+        .save_pgm(output.join(format!("{}-features.pgm", patch.raw.name)))?;
+    save_rgb_png(
+        &output.join(format!("{}-features.png", patch.raw.name)),
+        patch.raw.image.width(),
+        patch.raw.image.height(),
+        &draw_features_color(&patch.raw.image, &patch.features),
+    )?;
+    let features = &patch.features[..patch.features.len().min(maximum_tiles)];
+    if features.is_empty() {
+        return Ok(());
+    }
+    let columns = features.len().clamp(1, 8);
+    let rows = features.len().div_ceil(columns);
+    let gap = 2;
+    let bit_side = 16;
+    let bit_width = columns * bit_side + (columns - 1) * gap;
+    let bit_height = rows * bit_side + (rows - 1) * gap;
+    let mut bit_sheet = vec![128; bit_width * bit_height];
+    let mut bit_sheet_color = vec![128; bit_width * bit_height * 3];
+    let spectral_width = 20;
+    let spectral_height = 20;
+    let sheet_width = columns * spectral_width + (columns - 1) * gap;
+    let sheet_height = rows * spectral_height + (rows - 1) * gap;
+    let mut spectral_sheet = vec![128; sheet_width * sheet_height];
+    let mut spectral_sheet_color = vec![128; sheet_width * sheet_height * 3];
+    for (index, feature) in features.iter().enumerate() {
+        let column = index % columns;
+        let row = index / columns;
+        paste_tile(
+            &mut bit_sheet,
+            bit_width,
+            bit_side,
+            bit_side,
+            &descriptor_bits_pixels(feature, bit_side),
+            column * (bit_side + gap),
+            row * (bit_side + gap),
+        );
+        paste_rgb_tile(
+            &mut bit_sheet_color,
+            bit_width,
+            bit_side,
+            bit_side,
+            &descriptor_bits_rgb(feature, bit_side),
+            column * (bit_side + gap),
+            row * (bit_side + gap),
+        );
+        let spectral = spectral_tile(feature);
+        paste_tile(
+            &mut spectral_sheet,
+            sheet_width,
+            spectral_width,
+            spectral_height,
+            &spectral,
+            column * (spectral_width + gap),
+            row * (spectral_height + gap),
+        );
+        paste_rgb_tile(
+            &mut spectral_sheet_color,
+            sheet_width,
+            spectral_width,
+            spectral_height,
+            &colorize_spectral_tile(&spectral),
+            column * (spectral_width + gap),
+            row * (spectral_height + gap),
+        );
+    }
+    GrayImage::new(
+        ImageDimensions {
+            width: bit_width,
+            height: bit_height,
+        },
+        bit_sheet,
+    )?
+    .save_pgm(output.join(format!("{}-descriptor-bits.pgm", patch.raw.name)))?;
+    save_rgb_png(
+        &output.join(format!("{}-descriptor-bits.png", patch.raw.name)),
+        bit_width,
+        bit_height,
+        &bit_sheet_color,
+    )?;
+    GrayImage::new(
+        ImageDimensions {
+            width: sheet_width,
+            height: sheet_height,
+        },
+        spectral_sheet,
+    )?
+    .save_pgm(output.join(format!("{}-spectral.pgm", patch.raw.name)))?;
+    save_rgb_png(
+        &output.join(format!("{}-spectral.png", patch.raw.name)),
+        sheet_width,
+        sheet_height,
+        &spectral_sheet_color,
+    )?;
+    Ok(())
+}
+
+fn draw_features(image: &GrayImage, features: &[Feature]) -> GrayImage {
+    let mut pixels = image.pixels().to_vec();
+    for feature in features {
+        for delta_y in -1_isize..=1 {
+            let y = feature.y as isize + delta_y;
+            if y >= 0 && y < image.height() as isize {
+                pixels[y as usize * image.width() + feature.x] = 255;
+            }
+        }
+        for delta_x in -1_isize..=1 {
+            let x = feature.x as isize + delta_x;
+            if x >= 0 && x < image.width() as isize {
+                pixels[feature.y * image.width() + x as usize] = 255;
+            }
+        }
+        let end_x = (feature.x as f64 + feature.angle.cos() * 5.0).round_ties_even() as isize;
+        let end_y = (feature.y as f64 + feature.angle.sin() * 5.0).round_ties_even() as isize;
+        let start_x = feature.x as isize;
+        let start_y = feature.y as isize;
+        let steps = (end_x - start_x).abs().max((end_y - start_y).abs()).max(1);
+        for step in 0..=steps {
+            let x = (start_x as f64 + (end_x - start_x) as f64 * step as f64 / steps as f64)
+                .round_ties_even() as isize;
+            let y = (start_y as f64 + (end_y - start_y) as f64 * step as f64 / steps as f64)
+                .round_ties_even() as isize;
+            if x >= 0 && y >= 0 && x < image.width() as isize && y < image.height() as isize {
+                pixels[y as usize * image.width() + x as usize] = 0;
+            }
+        }
+    }
+    GrayImage::new(image.dimensions(), pixels).expect("overlay dimensions remain unchanged")
+}
+
+fn draw_features_color(image: &GrayImage, features: &[Feature]) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(image.pixels().len() * 3);
+    for value in image.pixels() {
+        pixels.extend([*value; 3]);
+    }
+    for feature in features {
+        let coherence = feature.coherence.clamp(0.0, 1.0);
+        let marker = [
+            (255.0 - coherence * 191.0) as u8,
+            (64.0 + coherence * 166.0) as u8,
+            (64.0 + coherence * 56.0) as u8,
+        ];
+        for delta_y in -1_isize..=1 {
+            set_rgb(
+                &mut pixels,
+                image.width(),
+                image.height(),
+                feature.x as isize,
+                feature.y as isize + delta_y,
+                marker,
+            );
+        }
+        for delta_x in -1_isize..=1 {
+            set_rgb(
+                &mut pixels,
+                image.width(),
+                image.height(),
+                feature.x as isize + delta_x,
+                feature.y as isize,
+                marker,
+            );
+        }
+        let end_x = (feature.x as f64 + feature.angle.cos() * 5.0).round_ties_even() as isize;
+        let end_y = (feature.y as f64 + feature.angle.sin() * 5.0).round_ties_even() as isize;
+        let start_x = feature.x as isize;
+        let start_y = feature.y as isize;
+        let steps = (end_x - start_x).abs().max((end_y - start_y).abs()).max(1);
+        for step in 0..=steps {
+            let x = (start_x as f64 + (end_x - start_x) as f64 * step as f64 / steps as f64)
+                .round_ties_even() as isize;
+            let y = (start_y as f64 + (end_y - start_y) as f64 * step as f64 / steps as f64)
+                .round_ties_even() as isize;
+            set_rgb(
+                &mut pixels,
+                image.width(),
+                image.height(),
+                x,
+                y,
+                [32, 190, 255],
+            );
+        }
+    }
+    pixels
+}
+
+fn set_rgb(pixels: &mut [u8], width: usize, height: usize, x: isize, y: isize, color: [u8; 3]) {
+    if x >= 0 && y >= 0 && x < width as isize && y < height as isize {
+        let index = (y as usize * width + x as usize) * 3;
+        pixels[index..index + 3].copy_from_slice(&color);
+    }
+}
+
+fn descriptor_bits_pixels(feature: &Feature, side: usize) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(side * side);
+    for index in 0..side * side {
+        if index >= feature.descriptor.bit_len() {
+            pixels.push(128);
+        } else {
+            let value = feature.descriptor.bytes()[index / 8];
+            pixels.push(if value & (1 << (7 - index % 8)) != 0 {
+                255
+            } else {
+                0
+            });
+        }
+    }
+    pixels
+}
+
+fn descriptor_bits_rgb(feature: &Feature, side: usize) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(side * side * 3);
+    for index in 0..side * side {
+        let color = if index >= feature.descriptor.bit_len() {
+            [128, 128, 128]
+        } else if feature.descriptor.bytes()[index / 8] & (1 << (7 - index % 8)) != 0 {
+            [245, 158, 11]
+        } else {
+            [37, 99, 235]
+        };
+        pixels.extend(color);
+    }
+    pixels
+}
+
+fn spectral_tile(feature: &Feature) -> Vec<u8> {
+    let mut grid = [0.0; 25];
+    let mut spectral_index = 0;
+    for y in 0..5 {
+        for x in 0..5 {
+            if x != 0 || y != 0 {
+                if let Some(value) = feature.spectral.get(spectral_index) {
+                    grid[y * 5 + x] = *value;
+                }
+                spectral_index += 1;
+            }
+        }
+    }
+    scale_grid(&grid, 5, 5, 4)
+}
+
+fn scale_grid(values: &[f64], width: usize, height: usize, scale: usize) -> Vec<u8> {
+    let minimum = values.iter().copied().reduce(f64::min).unwrap_or(0.0);
+    let maximum = values.iter().copied().reduce(f64::max).unwrap_or(1.0);
+    let span = if maximum > minimum {
+        maximum - minimum
+    } else {
+        1.0
+    };
+    let output_width = width * scale;
+    let mut output = vec![128; output_width * height * scale];
+    for y in 0..height {
+        for x in 0..width {
+            let value = clamp_visual((values[y * width + x] - minimum) * 255.0 / span);
+            for output_y in 0..scale {
+                for output_x in 0..scale {
+                    output[(y * scale + output_y) * output_width + x * scale + output_x] = value;
+                }
+            }
+        }
+    }
+    output
+}
+
+fn paste_tile(
+    output: &mut [u8],
+    output_width: usize,
+    tile_width: usize,
+    tile_height: usize,
+    tile: &[u8],
+    offset_x: usize,
+    offset_y: usize,
+) {
+    for y in 0..tile_height {
+        let output_start = (offset_y + y) * output_width + offset_x;
+        let tile_start = y * tile_width;
+        output[output_start..output_start + tile_width]
+            .copy_from_slice(&tile[tile_start..tile_start + tile_width]);
+    }
+}
+
+fn paste_rgb_tile(
+    output: &mut [u8],
+    output_width: usize,
+    tile_width: usize,
+    tile_height: usize,
+    tile: &[u8],
+    offset_x: usize,
+    offset_y: usize,
+) {
+    for y in 0..tile_height {
+        let output_start = ((offset_y + y) * output_width + offset_x) * 3;
+        let tile_start = y * tile_width * 3;
+        output[output_start..output_start + tile_width * 3]
+            .copy_from_slice(&tile[tile_start..tile_start + tile_width * 3]);
+    }
+}
+
+fn colorize_spectral_tile(tile: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(tile.len() * 3);
+    for value in tile {
+        output.extend(viridis_like(*value));
+    }
+    output
+}
+
+fn viridis_like(value: u8) -> [u8; 3] {
+    let value = f64::from(value) / 255.0;
+    let (start, end, fraction) = if value <= 0.5 {
+        ([68.0, 1.0, 84.0], [33.0, 145.0, 140.0], value * 2.0)
+    } else {
+        (
+            [33.0, 145.0, 140.0],
+            [253.0, 231.0, 37.0],
+            (value - 0.5) * 2.0,
+        )
+    };
+    [
+        (start[0] + (end[0] - start[0]) * fraction + 0.5) as u8,
+        (start[1] + (end[1] - start[1]) * fraction + 0.5) as u8,
+        (start[2] + (end[2] - start[2]) * fraction + 0.5) as u8,
+    ]
+}
+
+fn save_rgb_png(path: &Path, width: usize, height: usize, pixels: &[u8]) -> AppResult<()> {
+    image::save_buffer(
+        path,
+        pixels,
+        width as u32,
+        height as u32,
+        image::ColorType::Rgb8,
+    )?;
+    Ok(())
+}
+
+fn clamp_visual(value: f64) -> u8 {
+    if value <= 0.0 {
+        0
+    } else if value >= 255.0 {
+        255
+    } else {
+        (value + 0.5) as u8
+    }
 }
 
 fn write_patch_corpus(output: &Path, result: &SimulationResult) -> AppResult<()> {
@@ -1012,14 +1678,14 @@ fn component_map(node_count: usize, edges: &[MosaicEdge]) -> (Vec<Vec<usize>>, V
 fn write_patches_csv(output: &Path, result: &SimulationResult) -> AppResult<()> {
     let (components, ids) = component_map(result.patches.len(), &result.edges);
     let mut text = String::from(
-        "patch,component_id,component_size,identity,source_image,center_x,center_y,rotation_deg,features,estimated,angle_error_deg,translation_error\n",
+        "patch,component_id,component_size,identity,source_image,center_x,center_y,rotation_deg,foreground_coverage,features,estimated,angle_error_deg,translation_error\n",
     );
     for patch in &result.patches {
         let index = patch.raw.index;
         let pose = result.poses[index];
         let component_id = ids[index];
         text.push_str(&format!(
-            "{},{},{},{},{},{:.2},{:.2},{:.2},{},{},{},{}\n",
+            "{},{},{},{},{},{:.2},{:.2},{:.2},{:.4},{},{},{},{}\n",
             patch.raw.name,
             component_id,
             components[component_id - 1].len(),
@@ -1028,6 +1694,7 @@ fn write_patches_csv(output: &Path, result: &SimulationResult) -> AppResult<()> 
             patch.raw.center_x,
             patch.raw.center_y,
             patch.raw.rotation_degrees,
+            patch.foreground_coverage,
             patch.features.len(),
             if pose.is_some() { "yes" } else { "no" },
             pose.map(|value| format!(
@@ -1091,11 +1758,12 @@ fn write_report(
     output: &Path,
     result: &SimulationResult,
     options: &MosaicOptions,
+    descriptor_visuals: bool,
 ) -> AppResult<()> {
     let components = connected_components(result.patches.len(), &result.edges);
     let estimated = result.poses.iter().flatten().count();
-    let report = format!(
-        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
+    let mut report = format!(
+        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
         options.patch_width,
         options.patch_height,
         result.patches.len(),
@@ -1131,6 +1799,46 @@ fn write_report(
         options.jobs,
         result.runtime_seconds,
     );
+    report.push_str(&format!(
+        "\nrequested_patches: {}\nsample_step_x: {}\nsample_step_y: {}\nforeground_mask: {}\nridge_foreground: {}\nforeground_erosion_radius: {}\nforeground_low_stddev: {:.2}\nforeground_high_stddev: {:.2}\nmin_foreground_support: {:.3}\nmean_foreground_coverage: {:.4}\n",
+        options
+            .patches
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "auto".to_owned()),
+        options.sample_step_x(),
+        options.sample_step_y(),
+        yes_no(!options.no_foreground_mask),
+        yes_no(!options.no_ridge_foreground),
+        options.foreground_erosion_radius,
+        options.foreground_low_stddev,
+        options.foreground_high_stddev,
+        options.min_foreground_support,
+        result
+            .patches
+            .iter()
+            .map(|patch| patch.foreground_coverage)
+            .sum::<f64>()
+            / result.patches.len().max(1) as f64,
+    ));
+    report.push_str(&format!(
+        "\ncoverage_metrics:\nsource_capture_coverage: {:.4}\nsource_placed_coverage: {:.4}\nrecoverable_coverage: {:.4}\nreconstruction_iou: {:.4}\nplacement_precision: {:.4}\nlargest_component_foreground_ratio: {:.4}\nqualified_foreground_threshold: 0.1000\nqualified_patches: {}\nplaced_qualified_patches: {}\nqualified_patch_recall: {:.4}\n",
+        result.coverage.source_capture_coverage,
+        result.coverage.source_placed_coverage,
+        result.coverage.recoverable_coverage,
+        result.coverage.reconstruction_iou,
+        result.coverage.placement_precision,
+        result.coverage.largest_component_foreground_ratio,
+        result.coverage.qualified_patches,
+        result.coverage.placed_qualified_patches,
+        safe_ratio(
+            result.coverage.placed_qualified_patches as f64,
+            result.coverage.qualified_patches as f64,
+        ),
+    ));
+    if descriptor_visuals {
+        report.push_str("- descriptors/*-features.{pgm,png}\n- descriptors/*-descriptor-bits.{pgm,png}\n- descriptors/*-spectral.{pgm,png}\n");
+    }
+    report.push_str(&program_arguments_report());
     fs::write(output.join("mosaic-report.txt"), report)?;
     Ok(())
 }
@@ -1155,6 +1863,7 @@ struct SummaryRow {
     max_angle_error: Option<f64>,
     mean_translation_error: Option<f64>,
     max_translation_error: Option<f64>,
+    coverage: CoverageMetrics,
     runtime_seconds: f64,
 }
 
@@ -1223,6 +1932,7 @@ fn summary_row(
         max_angle_error: maximum(&angle_errors),
         mean_translation_error: mean(&translation_errors),
         max_translation_error: maximum(&translation_errors),
+        coverage: result.coverage,
         runtime_seconds: result.runtime_seconds,
     }
 }
@@ -1235,11 +1945,11 @@ fn write_batch_outputs(
     options: &MosaicOptions,
 ) -> AppResult<()> {
     let mut csv = String::from(
-        "run_id,identity,seed,output_dir,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,bad_accepted_edges,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,jobs,edge_min_corr,edge_base_min_corr,edge_min_inliers,edge_base_min_inliers,edge_max_hamming,edge_min_spread\n",
+        "run_id,identity,seed,output_dir,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,bad_accepted_edges,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,jobs,edge_min_corr,edge_base_min_corr,edge_min_inliers,edge_base_min_inliers,edge_max_hamming,edge_min_spread,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
     );
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{:.3},{:.3},{},{},{:.2},{:.2}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{:.3},{:.3},{},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
             csv_escape(&row.run_id),
             csv_escape(&row.identity),
             row.seed,
@@ -1267,13 +1977,25 @@ fn write_batch_outputs(
             options.edge_base_min_inliers,
             options.edge_max_hamming,
             options.edge_min_spread,
+            row.coverage.source_capture_coverage,
+            row.coverage.source_placed_coverage,
+            row.coverage.recoverable_coverage,
+            row.coverage.reconstruction_iou,
+            row.coverage.placement_precision,
+            row.coverage.largest_component_foreground_ratio,
+            row.coverage.qualified_patches,
+            row.coverage.placed_qualified_patches,
+            safe_ratio(
+                row.coverage.placed_qualified_patches as f64,
+                row.coverage.qualified_patches as f64,
+            ),
         ));
     }
     fs::write(output.join("mosaic-batch-summary.csv"), csv)?;
     let estimated: Vec<_> = rows.iter().map(|row| row.estimated_patches).collect();
     let largest: Vec<_> = rows.iter().map(|row| row.largest_component).collect();
     let report = format!(
-        "FT9201 mosaic batch validation\n==============================\n\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\nbad_accepted_edges_total: {}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nruntime_s_mean: {:.2}\n\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
+        "FT9201 mosaic batch validation\n==============================\n\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\nbad_accepted_edges_total: {}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
         rows.len(),
         identities.len(),
         seeds
@@ -1285,7 +2007,24 @@ fn write_batch_outputs(
         rows.iter().map(|row| row.bad_accepted_edges).sum::<usize>(),
         min_median_max(&estimated),
         min_median_max(&largest),
+        rows.iter()
+            .map(|row| row.coverage.source_capture_coverage)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
+        rows.iter()
+            .map(|row| row.coverage.source_placed_coverage)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
+        rows.iter()
+            .map(|row| row.coverage.recoverable_coverage)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
+        rows.iter()
+            .map(|row| row.coverage.reconstruction_iou)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
         rows.iter().map(|row| row.runtime_seconds).sum::<f64>() / rows.len().max(1) as f64,
+        program_arguments_report(),
     );
     fs::write(output.join("mosaic-batch-report.txt"), report)?;
     Ok(())
@@ -1351,6 +2090,34 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+fn program_arguments_report() -> String {
+    let arguments: Vec<_> = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let command = arguments
+        .iter()
+        .map(|argument| shell_quote(argument))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut report = format!("\ncommand: {command}\nprogram_arguments:\n");
+    for argument in arguments.iter().skip(1) {
+        report.push_str(&format!("- {}\n", shell_quote(argument)));
+    }
+    report
+}
+
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character))
+    {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\"'\"'"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,5 +2138,230 @@ mod tests {
     fn parses_seed_lists_and_safe_names() {
         assert_eq!(parse_seeds("1, 2,3").unwrap(), [1, 2, 3]);
         assert_eq!(safe_name("FVC2002_DB3_B:101"), "FVC2002_DB3_B_101");
+    }
+
+    #[test]
+    fn shell_quotes_arguments_for_reproducible_reports() {
+        assert_eq!(shell_quote("--jobs"), "--jobs");
+        assert_eq!(shell_quote("two words"), "'two words'");
+        assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
+    }
+
+    #[test]
+    fn grid_centers_walk_left_to_right_then_next_row() {
+        let options = MosaicOptions {
+            patches: Some(4),
+            sample_mode: SampleMode::Grid,
+            sample_step: Some(2),
+            patch_width: 3,
+            patch_height: 3,
+            ..default_options()
+        };
+        let image = GrayImage::new(
+            ImageDimensions {
+                width: 7,
+                height: 7,
+            },
+            vec![0; 49],
+        )
+        .unwrap();
+
+        let centers = grid_centers(&options, &image).unwrap();
+
+        assert_eq!(
+            centers,
+            vec![(1.0, 1.0), (3.0, 1.0), (5.0, 1.0), (1.0, 3.0)]
+        );
+    }
+
+    #[test]
+    fn grid_mode_defaults_step_to_patch_width() {
+        let options = MosaicOptions {
+            patches: None,
+            sample_step: None,
+            patch_width: 64,
+            ..default_options()
+        };
+        assert_eq!(options.sample_step_x(), 64);
+        assert_eq!(options.sample_step_y(), 80);
+    }
+
+    #[test]
+    fn grid_mode_honors_axis_specific_steps_and_unbounded_patch_count() {
+        let options = MosaicOptions {
+            patches: None,
+            sample_mode: SampleMode::Grid,
+            sample_step_x: Some(3),
+            sample_step_y: Some(2),
+            patch_width: 3,
+            patch_height: 3,
+            ..default_options()
+        };
+        let image = GrayImage::new(
+            ImageDimensions {
+                width: 7,
+                height: 7,
+            },
+            vec![0; 49],
+        )
+        .unwrap();
+
+        let centers = grid_centers(&options, &image).unwrap();
+
+        assert_eq!(
+            centers,
+            vec![
+                (1.0, 1.0),
+                (4.0, 1.0),
+                (1.0, 3.0),
+                (4.0, 3.0),
+                (1.0, 5.0),
+                (4.0, 5.0),
+            ]
+        );
+        assert_eq!(options.patch_count(Some(&centers)), 6);
+    }
+
+    fn default_options() -> MosaicOptions {
+        MosaicOptions {
+            inputs: Vec::new(),
+            patches: Some(30),
+            sample_mode: SampleMode::Random,
+            sample_step: None,
+            sample_step_x: None,
+            sample_step_y: None,
+            center_jitter: 24.0,
+            rotation_jitter: 25.0,
+            rotation_min: -180.0,
+            rotation_max: 180.0,
+            contrast: 1.0,
+            brightness: 0.0,
+            noise: 0.0,
+            patch_width: 64,
+            patch_height: 80,
+            max_features: 64,
+            descriptor_mode: DescriptorChoice::Random,
+            min_response_pct: 75.0,
+            min_coherence: 0.18,
+            border: 10,
+            no_foreground_mask: false,
+            no_ridge_foreground: false,
+            foreground_radius: 7,
+            foreground_low_stddev: 5.0,
+            foreground_high_stddev: 12.0,
+            foreground_smooth_radius: 2,
+            foreground_erosion_radius: 2,
+            min_foreground_center: 0.15,
+            min_foreground_support: 0.25,
+            max_distance: 84,
+            ratio: 0.85,
+            mutual: true,
+            ransac_error: 8.0,
+            spectral_weight: 20.0,
+            spectral_max_distance: 0.8,
+            edge_min_inliers: 2,
+            edge_base_min_inliers: 3,
+            edge_max_hamming: 40.0,
+            edge_max_residual: 4.5,
+            edge_min_spread: 8.0,
+            edge_min_geometry: 40.0,
+            edge_min_neighbor: 0.25,
+            edge_base_min_corr: 0.75,
+            edge_min_corr: 0.6,
+            edge_cycle_confirm: false,
+            edge_cycle_min_inliers: 2,
+            edge_cycle_min_geometry: 0.0,
+            edge_cycle_min_neighbor: 0.0,
+            edge_cycle_angle_error: 8.0,
+            edge_cycle_translation_error: 12.0,
+            no_promote_provisional: false,
+            expand_min_inliers: 2,
+            promote_min_inliers: 2,
+            promote_min_corr: 0.6,
+            promote_min_spread: 8.0,
+            promote_min_geometry: 40.0,
+            promote_min_neighbor: 0.25,
+            promote_angle_error: 6.0,
+            promote_translation_error: 8.0,
+            expand_components: false,
+            no_expand_components: false,
+            expand_min_support: 2,
+            expand_min_corr: 0.6,
+            expand_strong_inliers: 3,
+            expand_min_strong_support: 1,
+            expand_min_spread: 8.0,
+            expand_max_hamming: 64.0,
+            expand_max_spectral: 9_999.0,
+            expand_min_geometry: 40.0,
+            expand_min_neighbor: 0.25,
+            expand_max_residual: 4.5,
+            expand_angle_error: 8.0,
+            expand_translation_error: 12.0,
+            expand_spectral_weight: 20.0,
+            ncc_step: 2,
+            ncc_min_pixels: 20,
+            ncc_weight: 50.0,
+            jobs: 1,
+            chunksize: 1,
+            audit_max_angle: 5.0,
+            audit_max_translation: 8.0,
+            no_place_components: false,
+            no_descriptor_visuals: false,
+            descriptor_visuals: false,
+            descriptor_visual_limit: 32,
+        }
+    }
+
+    #[test]
+    fn foreground_union_uses_patch_pose_and_maximum_confidence() {
+        let dimensions = ImageDimensions {
+            width: 2,
+            height: 2,
+        };
+        let raw_image = GrayImage::new(dimensions, vec![128; 4]).unwrap();
+        let foreground = GrayImage::new(dimensions, vec![255, 0, 0, 128]).unwrap();
+        let patch = MosaicPatch {
+            raw: RawPatch {
+                index: 0,
+                name: "patch-001".to_owned(),
+                identity: "test:1".to_owned(),
+                source_path: PathBuf::from("test.pgm"),
+                center_x: 0.0,
+                center_y: 0.0,
+                rotation_degrees: 0.0,
+                image: raw_image.clone(),
+            },
+            foreground,
+            foreground_coverage: 0.375,
+            normalized: raw_image.clone(),
+            enhanced: raw_image.clone(),
+            gabor_visual: raw_image,
+            features: Vec::new(),
+        };
+        let union = foreground_union(
+            ImageDimensions {
+                width: 4,
+                height: 4,
+            },
+            &[patch],
+            &[Some(SimilarityTransform {
+                angle: 0.0,
+                tx: 1.0,
+                ty: 1.0,
+            })],
+        );
+
+        assert!((union[5] - 1.0).abs() < f64::EPSILON);
+        assert!((union[10] - 128.0 / 255.0).abs() < f64::EPSILON);
+        assert_eq!(union.iter().filter(|value| **value > 0.0).count(), 2);
+    }
+
+    #[test]
+    fn soft_coverage_helpers_handle_empty_and_overlapping_fields() {
+        let first = [0.0, 0.5, 1.0];
+        let second = [0.0, 1.0, 0.5];
+        assert!((soft_intersection(&first, &second) - 1.0).abs() < f64::EPSILON);
+        assert!((soft_union(&first, &second) - 2.0).abs() < f64::EPSILON);
+        assert!(safe_ratio(1.0, 0.0).abs() < f64::EPSILON);
     }
 }

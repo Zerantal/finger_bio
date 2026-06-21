@@ -1,7 +1,8 @@
 # FT9201 Matching Algorithms
 
 This document describes the current experimental matching and validation
-pipeline implemented in `tools/ft9201_patch_benchmark.py`.
+pipeline implemented by `finger-bio` and retained in
+`tools/ft9201_patch_benchmark.py` as the Python compatibility reference.
 
 ## Mosaic Simulation Pipeline
 
@@ -11,21 +12,25 @@ flowchart TD
     B --> C["Sample N synthetic patches"]
     C --> D["Apply random center and rotation"]
     D --> E["Generate 64x80 grayscale patch"]
-    E --> F["Precompute ridge-enhanced patch"]
-    E --> G["Extract local features"]
-    G --> H["Keypoints from Gabor/Sobel response"]
-    H --> I["Local ridge orientation"]
-    I --> J["Binary ridge descriptor"]
-    I --> K["Oriented spectral descriptor"]
-    F --> L["Patch object"]
-    J --> L
-    K --> L
-    L --> M["All patch pairs"]
-    M --> N["Pairwise matching, optionally parallel with --jobs"]
-    N --> O["Edge acceptance and graph construction"]
-    O --> P["Pose graph / connected components"]
-    P --> Q["Write mosaics, CSVs, report"]
-    Q --> R["Batch summary, if mosaic-batch"]
+    E --> F["Estimate foreground confidence from RAW local contrast"]
+    E --> G["Compute canonical normalization and Gabor response"]
+    F --> H["Mask preprocessing diagnostics"]
+    F --> I["Gate keypoint center and 17x17 support"]
+    G --> I
+    I --> J["Keypoints from canonical Gabor/Sobel response"]
+    J --> K["Local ridge orientation"]
+    K --> L["Binary ridge descriptor from unmasked Gabor image"]
+    K --> M["Oriented spectral descriptor from unmasked Gabor image"]
+    G --> N["Patch object"]
+    H --> N
+    L --> N
+    M --> N
+    N --> O["All patch pairs"]
+    O --> P["Pairwise matching, optionally parallel with --jobs"]
+    P --> Q["Edge acceptance and graph construction"]
+    Q --> R["Pose graph / connected components"]
+    R --> S["Write masks, mosaics, CSVs, report"]
+    S --> T["Batch summary, if mosaic-batch"]
 ```
 
 ## Pairwise Edge Matching

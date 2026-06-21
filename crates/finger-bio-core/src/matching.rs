@@ -384,6 +384,86 @@ pub fn image_overlap_ncc(
     }
 }
 
+/// Compute overlap NCC using only mutually supported foreground pixels.
+///
+/// Confidence is the minimum of the two aligned masks. Samples below ten per
+/// cent confidence are discarded and the remainder contribute proportionally.
+#[must_use]
+pub fn image_overlap_ncc_masked(
+    first: &GrayImage,
+    first_foreground: &GrayImage,
+    second: &GrayImage,
+    second_foreground: &GrayImage,
+    transform: SimilarityTransform,
+    step: usize,
+) -> OverlapCorrelation {
+    if first.dimensions() != second.dimensions()
+        || first.dimensions() != first_foreground.dimensions()
+        || second.dimensions() != second_foreground.dimensions()
+    {
+        return OverlapCorrelation::default();
+    }
+    let mut samples = Vec::new();
+    for y in (0..first.height()).step_by(step.max(1)) {
+        for x in (0..first.width()).step_by(step.max(1)) {
+            let (mapped_x, mapped_y) = transform.transform_point(x as f64 + 0.5, y as f64 + 0.5);
+            if mapped_x < 0.0
+                || mapped_y < 0.0
+                || mapped_x > (first.width() - 1) as f64
+                || mapped_y > (first.height() - 1) as f64
+            {
+                continue;
+            }
+            let first_confidence =
+                f64::from(first_foreground.pixels()[y * first.width() + x]) / 255.0;
+            let second_confidence = sample_bilinear(second_foreground, mapped_x, mapped_y) / 255.0;
+            let weight = first_confidence.min(second_confidence);
+            if weight < 0.1 {
+                continue;
+            }
+            samples.push((
+                f64::from(first.pixels()[y * first.width() + x]),
+                sample_bilinear(second, mapped_x, mapped_y),
+                weight,
+            ));
+        }
+    }
+    let pixels = samples.len();
+    let weight_sum = samples.iter().map(|sample| sample.2).sum::<f64>();
+    if pixels < 2 || weight_sum <= f64::EPSILON {
+        return OverlapCorrelation { ncc: 0.0, pixels };
+    }
+    let first_mean = samples
+        .iter()
+        .map(|sample| sample.0 * sample.2)
+        .sum::<f64>()
+        / weight_sum;
+    let second_mean = samples
+        .iter()
+        .map(|sample| sample.1 * sample.2)
+        .sum::<f64>()
+        / weight_sum;
+    let mut first_variance = 0.0;
+    let mut second_variance = 0.0;
+    let mut covariance = 0.0;
+    for (first_value, second_value, weight) in samples {
+        let first_delta = first_value - first_mean;
+        let second_delta = second_value - second_mean;
+        first_variance += weight * first_delta * first_delta;
+        second_variance += weight * second_delta * second_delta;
+        covariance += weight * first_delta * second_delta;
+    }
+    let denominator = (first_variance * second_variance).sqrt();
+    OverlapCorrelation {
+        ncc: if denominator <= 1.0e-9 {
+            0.0
+        } else {
+            covariance / denominator
+        },
+        pixels,
+    }
+}
+
 fn sample_bilinear(image: &GrayImage, x: f64, y: f64) -> f64 {
     let x0 = x.floor() as usize;
     let y0 = y.floor() as usize;
@@ -560,5 +640,41 @@ mod tests {
         let overlap = image_overlap_ncc(&image, &image, SimilarityTransform::IDENTITY, 2);
         assert_eq!(overlap.pixels, 1_280);
         assert!((overlap.ncc - 0.439_329_460_107_610_7).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn masked_overlap_ignores_disagreeing_background() {
+        let dimensions = ImageDimensions {
+            width: 32,
+            height: 32,
+        };
+        let first_pixels: Vec<_> = (0..dimensions.height)
+            .flat_map(|y| (0..dimensions.width).map(move |x| ((x * 19 + y * 31) % 256) as u8))
+            .collect();
+        let mut second_pixels: Vec<_> = first_pixels.iter().map(|value| 255 - value).collect();
+        let mut mask = vec![0; dimensions.pixel_count()];
+        for y in 8..24 {
+            for x in 8..24 {
+                let index = y * dimensions.width + x;
+                second_pixels[index] = first_pixels[index];
+                mask[index] = 255;
+            }
+        }
+        let first = GrayImage::new(dimensions, first_pixels).unwrap();
+        let second = GrayImage::new(dimensions, second_pixels).unwrap();
+        let foreground = GrayImage::new(dimensions, mask).unwrap();
+        let overlap = image_overlap_ncc_masked(
+            &first,
+            &foreground,
+            &second,
+            &foreground,
+            SimilarityTransform::IDENTITY,
+            1,
+        );
+        let unmasked = image_overlap_ncc(&first, &second, SimilarityTransform::IDENTITY, 1);
+
+        assert!(overlap.pixels > 150);
+        assert!(overlap.ncc > 0.6);
+        assert!(overlap.ncc > unmasked.ncc.abs() + 0.2);
     }
 }

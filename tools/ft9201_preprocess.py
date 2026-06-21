@@ -149,6 +149,55 @@ def local_standardize(width: int, height: int, pixels: list[int],
     return stretch(out, 1.0, 99.0)
 
 
+def foreground_confidence(
+    width: int,
+    height: int,
+    pixels: list[int],
+    radius: int = 7,
+    low_stddev: float = 5.0,
+    high_stddev: float = 12.0,
+    smooth_radius: int = 2,
+) -> list[float]:
+    span = max(high_stddev - low_stddev, float.fromhex("0x1.0p-52"))
+    confidence: list[float] = []
+    for y in range(height):
+        for x in range(width):
+            total = 0.0
+            square_total = 0.0
+            count = 0
+            for yy in range(max(0, y - radius), min(height, y + radius + 1)):
+                row = yy * width
+                for xx in range(max(0, x - radius), min(width, x + radius + 1)):
+                    value = float(pixels[row + xx])
+                    total += value
+                    square_total += value * value
+                    count += 1
+            mean = total / count
+            variance = max(0.0, square_total / count - mean * mean)
+            stddev = math.sqrt(variance)
+            confidence.append(max(0.0, min(1.0, (stddev - low_stddev) / span)))
+
+    smoothed: list[float] = []
+    for y in range(height):
+        for x in range(width):
+            total = 0.0
+            count = 0
+            for yy in range(max(0, y - smooth_radius), min(height, y + smooth_radius + 1)):
+                row = yy * width
+                for xx in range(max(0, x - smooth_radius), min(width, x + smooth_radius + 1)):
+                    total += confidence[row + xx]
+                    count += 1
+            smoothed.append(total / count)
+    return smoothed
+
+
+def apply_confidence(pixels: list[int], confidence: list[float]) -> list[int]:
+    return [
+        clamp(128.0 + (pixel - 128.0) * max(0.0, min(1.0, weight)))
+        for pixel, weight in zip(pixels, confidence)
+    ]
+
+
 def unsharp(width: int, height: int, pixels: list[int], radius: int = 2, amount: float = 1.6) -> list[int]:
     blur = mean_filter(width, height, pixels, radius)
     return [clamp(pixels[i] + amount * (pixels[i] - blur[i])) for i in range(len(pixels))]
