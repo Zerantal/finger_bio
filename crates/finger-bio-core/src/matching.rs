@@ -96,6 +96,12 @@ pub struct FeatureMatch {
 pub struct RansacResult {
     pub transform: SimilarityTransform,
     pub inliers: Vec<FeatureMatch>,
+    pub distinct_hypotheses: usize,
+    pub second_best_inliers: usize,
+    pub inlier_margin: usize,
+    pub hypothesis_score_margin: f64,
+    pub orientation_rms_degrees: f64,
+    pub pair_distance_rms: f64,
 }
 
 /// Neighborhood support around RANSAC inliers.
@@ -208,6 +214,12 @@ pub fn ransac_similarity(
         return RansacResult {
             transform: SimilarityTransform::IDENTITY,
             inliers: Vec::new(),
+            distinct_hypotheses: 0,
+            second_best_inliers: 0,
+            inlier_margin: 0,
+            hypothesis_score_margin: 0.0,
+            orientation_rms_degrees: 9_999.0,
+            pair_distance_rms: 9_999.0,
         };
     }
     let mut hypotheses = Vec::new();
@@ -253,36 +265,232 @@ pub fn ransac_similarity(
         }
     }
 
-    let mut best = RansacResult {
-        transform: SimilarityTransform::IDENTITY,
-        inliers: Vec::new(),
-    };
-    for transform in hypotheses {
-        let inliers: Vec<_> = matches
-            .iter()
-            .copied()
-            .filter(|candidate| {
-                let (x, y) = transform
-                    .transform_point(first[candidate.a].x as f64, first[candidate.a].y as f64);
-                (x - second[candidate.b].x as f64).hypot(y - second[candidate.b].y as f64)
-                    <= max_error
-            })
-            .collect();
-        let new_distance: f64 = inliers.iter().map(|candidate| candidate.distance).sum();
-        let old_distance: f64 = best
-            .inliers
-            .iter()
-            .map(|candidate| candidate.distance)
-            .sum();
-        if inliers.len() > best.inliers.len()
-            || (inliers.len() == best.inliers.len()
-                && !inliers.is_empty()
-                && new_distance < old_distance)
-        {
-            best = RansacResult { transform, inliers };
+    let mut evaluated = Vec::new();
+    for (order, transform) in hypotheses.into_iter().enumerate() {
+        let candidate = evaluate_hypothesis(first, second, matches, transform, max_error, order);
+        if !candidate.inliers.is_empty() {
+            evaluated.push(candidate);
         }
     }
-    best
+    evaluated.sort_by(compare_hypotheses);
+    let mut distinct: Vec<RankedHypothesis> = Vec::new();
+    for candidate in evaluated {
+        if distinct.iter().all(|existing| {
+            angle_diff(existing.transform.angle, candidate.transform.angle)
+                .abs()
+                .to_degrees()
+                > 5.0
+                || (existing.transform.tx - candidate.transform.tx)
+                    .hypot(existing.transform.ty - candidate.transform.ty)
+                    > 8.0
+        }) {
+            distinct.push(candidate);
+        }
+    }
+    let Some(best) = distinct.first() else {
+        return RansacResult {
+            transform: SimilarityTransform::IDENTITY,
+            inliers: Vec::new(),
+            distinct_hypotheses: 0,
+            second_best_inliers: 0,
+            inlier_margin: 0,
+            hypothesis_score_margin: 0.0,
+            orientation_rms_degrees: 9_999.0,
+            pair_distance_rms: 9_999.0,
+        };
+    };
+    let runner_up = distinct.get(1);
+    let refined = refine_rigid_transform(first, second, &best.inliers)
+        .map(|transform| {
+            evaluate_hypothesis(first, second, matches, transform, max_error, best.order)
+        })
+        .filter(|candidate| {
+            best.inliers
+                .iter()
+                .all(|inlier| candidate.inliers.contains(inlier))
+        });
+    let selected = refined.as_ref().unwrap_or(best);
+    RansacResult {
+        transform: selected.transform,
+        inliers: selected.inliers.clone(),
+        distinct_hypotheses: distinct.len(),
+        second_best_inliers: runner_up.map_or(0, |candidate| candidate.inliers.len()),
+        inlier_margin: runner_up.map_or(selected.inliers.len(), |candidate| {
+            selected
+                .inliers
+                .len()
+                .saturating_sub(candidate.inliers.len())
+        }),
+        hypothesis_score_margin: runner_up.map_or(selected.quality, |candidate| {
+            (selected.quality - candidate.quality).max(0.0)
+        }),
+        orientation_rms_degrees: selected.orientation_rms.to_degrees(),
+        pair_distance_rms: selected.pair_distance_rms,
+    }
+}
+
+#[derive(Clone)]
+struct RankedHypothesis {
+    transform: SimilarityTransform,
+    inliers: Vec<FeatureMatch>,
+    average_distance: f64,
+    orientation_rms: f64,
+    pair_distance_rms: f64,
+    quality: f64,
+    order: usize,
+}
+
+fn evaluate_hypothesis(
+    first: &[Feature],
+    second: &[Feature],
+    matches: &[FeatureMatch],
+    transform: SimilarityTransform,
+    max_error: f64,
+    order: usize,
+) -> RankedHypothesis {
+    let inliers: Vec<_> = matches
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            let (x, y) =
+                transform.transform_point(first[candidate.a].x as f64, first[candidate.a].y as f64);
+            (x - second[candidate.b].x as f64).hypot(y - second[candidate.b].y as f64) <= max_error
+        })
+        .collect();
+    let residuals = transform_residuals(first, second, &inliers, transform);
+    let residual_rms = if residuals.is_empty() {
+        f64::INFINITY
+    } else {
+        (residuals.iter().map(|value| value * value).sum::<f64>() / residuals.len() as f64).sqrt()
+    };
+    let average_distance = if inliers.is_empty() {
+        f64::INFINITY
+    } else {
+        inliers
+            .iter()
+            .map(|candidate| candidate.distance)
+            .sum::<f64>()
+            / inliers.len() as f64
+    };
+    let orientation_rms = if inliers.is_empty() {
+        f64::INFINITY
+    } else {
+        (inliers
+            .iter()
+            .map(|candidate| {
+                let error = axial_angle_delta(
+                    second[candidate.b].angle,
+                    first[candidate.a].angle + transform.angle,
+                );
+                error * error
+            })
+            .sum::<f64>()
+            / inliers.len() as f64)
+            .sqrt()
+    };
+    let pair_distance_rms = pair_distance_rms(first, second, &inliers);
+    let quality = inliers.len() as f64 * 100.0
+        - average_distance
+        - residual_rms * 5.0
+        - orientation_rms.to_degrees() * 2.0
+        - pair_distance_rms * 5.0;
+    RankedHypothesis {
+        transform,
+        inliers,
+        average_distance,
+        orientation_rms,
+        pair_distance_rms,
+        quality,
+        order,
+    }
+}
+
+fn pair_distance_rms(first: &[Feature], second: &[Feature], inliers: &[FeatureMatch]) -> f64 {
+    let mut squared = Vec::new();
+    for left in 0..inliers.len() {
+        for right in left + 1..inliers.len() {
+            let a = inliers[left];
+            let b = inliers[right];
+            let first_distance = (first[a.a].x as f64 - first[b.a].x as f64)
+                .hypot(first[a.a].y as f64 - first[b.a].y as f64);
+            let second_distance = (second[a.b].x as f64 - second[b.b].x as f64)
+                .hypot(second[a.b].y as f64 - second[b.b].y as f64);
+            squared.push((first_distance - second_distance).powi(2));
+        }
+    }
+    if squared.is_empty() {
+        9_999.0
+    } else {
+        (squared.iter().sum::<f64>() / squared.len() as f64).sqrt()
+    }
+}
+
+fn compare_hypotheses(left: &RankedHypothesis, right: &RankedHypothesis) -> std::cmp::Ordering {
+    right
+        .inliers
+        .len()
+        .cmp(&left.inliers.len())
+        .then_with(|| left.average_distance.total_cmp(&right.average_distance))
+        .then_with(|| left.order.cmp(&right.order))
+}
+
+fn refine_rigid_transform(
+    first: &[Feature],
+    second: &[Feature],
+    inliers: &[FeatureMatch],
+) -> Option<SimilarityTransform> {
+    if inliers.len() < 2 {
+        return None;
+    }
+    let count = inliers.len() as f64;
+    let first_center = inliers.iter().fold((0.0, 0.0), |sum, candidate| {
+        (
+            sum.0 + first[candidate.a].x as f64,
+            sum.1 + first[candidate.a].y as f64,
+        )
+    });
+    let second_center = inliers.iter().fold((0.0, 0.0), |sum, candidate| {
+        (
+            sum.0 + second[candidate.b].x as f64,
+            sum.1 + second[candidate.b].y as f64,
+        )
+    });
+    let first_center = (first_center.0 / count, first_center.1 / count);
+    let second_center = (second_center.0 / count, second_center.1 / count);
+    let (dot, cross) = inliers.iter().fold((0.0, 0.0), |sum, candidate| {
+        let ax = first[candidate.a].x as f64 - first_center.0;
+        let ay = first[candidate.a].y as f64 - first_center.1;
+        let bx = second[candidate.b].x as f64 - second_center.0;
+        let by = second[candidate.b].y as f64 - second_center.1;
+        (sum.0 + ax * bx + ay * by, sum.1 + ax * by - ay * bx)
+    });
+    if dot.abs() + cross.abs() <= f64::EPSILON {
+        return None;
+    }
+    let point_angle = cross.atan2(dot);
+    let (orientation_sine, orientation_cosine) =
+        inliers.iter().fold((0.0, 0.0), |sum, candidate| {
+            let residual = second[candidate.b].angle - first[candidate.a].angle - point_angle;
+            (
+                sum.0 + (2.0 * residual).sin(),
+                sum.1 + (2.0 * residual).cos(),
+            )
+        });
+    let orientation_correction = 0.5 * orientation_sine.atan2(orientation_cosine);
+    // Keypoint positions remain the primary geometric evidence. Axial ridge
+    // orientation supplies a bounded correction that is especially useful for
+    // small, spatially compact inlier sets.
+    let angle = point_angle + 0.5 * orientation_correction;
+    let rotated_center = SimilarityTransform {
+        angle,
+        ..SimilarityTransform::IDENTITY
+    }
+    .transform_point(first_center.0, first_center.1);
+    Some(SimilarityTransform {
+        angle,
+        tx: second_center.0 - rotated_center.0,
+        ty: second_center.1 - rotated_center.1,
+    })
 }
 
 #[must_use]
@@ -632,6 +840,76 @@ mod tests {
         assert!(result.transform.angle.abs() < 1.0e-12);
         assert!((result.transform.tx - 5.0).abs() < 1.0e-12);
         assert!((result.transform.ty - 3.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn recovers_rotation_without_an_orientation_prior() {
+        let mut first = extract_features(&procedural_image(), FeatureConfig::default())
+            .unwrap()
+            .features;
+        first.truncate(8);
+        let expected = SimilarityTransform {
+            angle: 137.0_f64.to_radians(),
+            tx: 120.0,
+            ty: 100.0,
+        };
+        let mut second = first.clone();
+        for (source, target) in first.iter().zip(&mut second) {
+            let (x, y) = expected.transform_point(source.x as f64, source.y as f64);
+            target.x = x.round_ties_even() as usize;
+            target.y = y.round_ties_even() as usize;
+            target.angle = source.angle + expected.angle;
+        }
+        let matches = match_features(&first, &second, MatchConfig::default());
+        let result = ransac_similarity(&first, &second, &matches, 1.0);
+        assert_eq!(result.inliers.len(), first.len());
+        assert!(
+            angle_diff(result.transform.angle, expected.angle)
+                .abs()
+                .to_degrees()
+                < 1.0
+        );
+        assert!((result.transform.tx - expected.tx).abs() < 1.0);
+        assert!((result.transform.ty - expected.ty).abs() < 1.0);
+    }
+
+    #[test]
+    fn reports_competing_transform_hypotheses() {
+        let mut first = extract_features(&procedural_image(), FeatureConfig::default())
+            .unwrap()
+            .features;
+        first.truncate(6);
+        let mut second = first.clone();
+        for (index, (source, target)) in first.iter().zip(&mut second).enumerate() {
+            let transform = if index < 3 {
+                SimilarityTransform {
+                    angle: 0.0,
+                    tx: 5.0,
+                    ty: 3.0,
+                }
+            } else {
+                SimilarityTransform {
+                    angle: 0.0,
+                    tx: 24.0,
+                    ty: 18.0,
+                }
+            };
+            let (x, y) = transform.transform_point(source.x as f64, source.y as f64);
+            target.x = x.round_ties_even() as usize;
+            target.y = y.round_ties_even() as usize;
+        }
+        let matches = (0..first.len())
+            .map(|index| FeatureMatch {
+                a: index,
+                b: index,
+                distance: 0.0,
+            })
+            .collect::<Vec<_>>();
+        let result = ransac_similarity(&first, &second, &matches, 0.1);
+        assert!(result.distinct_hypotheses >= 2);
+        assert_eq!(result.inliers.len(), 3);
+        assert_eq!(result.second_best_inliers, 3);
+        assert_eq!(result.inlier_margin, 0);
     }
 
     #[test]

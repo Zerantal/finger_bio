@@ -1,0 +1,96 @@
+# Strict stitch parameters for high-confidence matches only
+# Use this to filter only the most reliable edges
+
+[measurement]
+# Feature matching and RANSAC
+min_inliers = 3  # Stricter than default
+ransac_error = 6.0  # Stricter than default
+
+# Threshold requirements
+min_correlation = 0.70  # Stricter than default
+min_geometry = 45.0  # Stricter than default
+min_neighbor = 0.30  # Stricter than default
+min_spread = 10.0  # Stricter than default
+max_hamming = 30.0  # Stricter than default
+max_residual = 3.0  # Stricter than default
+
+# Expansion-specific thresholds
+expansion_min_inliers = 3  # Stricter than default
+expansion_max_hamming = 50.0  # Stricter than default
+expansion_max_spectral = 5.0  # Stricter than default
+expansion_max_residual = 3.5  # Stricter than default
+expansion_min_spread = 10.0  # Stricter than default
+expansion_min_geometry = 45.0  # Stricter than default
+expansion_min_neighbor = 0.30  # Stricter than default
+
+# Relaxed (lower) thresholds for component-crossing edges
+relaxed_min_inliers = 3  # Stricter than default
+relaxed_max_hamming = 8.0  # Stricter than default
+relaxed_max_residual = 3.5  # Stricter than default
+relaxed_min_overlap_ratio = 0.65  # Stricter than default
+relaxed_min_correlation = 0.60  # Stricter than default
+relaxed_min_geometry = 60.0  # Stricter than default
+relaxed_min_neighbor = 0.60  # Stricter than default
+relaxed_min_pixels = 300  # Stricter than default
+
+# Descriptor matching
+spectral_weight = 25.0  # Stricter than default
+spectral_max_distance = 0.6  # Stricter than default
+
+# Image overlap correlation
+ncc_step = 2
+ncc_min_pixels = 50  # Stricter than default
+ncc_weight = 100.0  # Stricter than default
+max_orientation_rms_degrees = 2.0
+max_pair_distance_rms = 1.0
+corroboration_max_orientation_rms_degrees = 3.0
+corroboration_max_pair_distance_rms = 1.2
+
+[acceptance]
+# Base acceptance (strict)
+base_min_inliers = 4  # Stricter than default
+base_min_correlation = 0.80  # Stricter than default
+min_geometry = 45.0  # Stricter than default
+min_neighbor = 0.30  # Stricter than default
+
+# Cycle confirmation
+cycle_confirm = true  # Enable cycle confirmation
+cycle_min_inliers = 3  # Stricter than default
+cycle_min_geometry = 40.0  # Stricter than default
+cycle_min_neighbor = 0.25  # Stricter than default
+cycle_angle_error_degrees = 5.0  # Stricter than default
+cycle_translation_error = 8.0  # Stricter than default
+
+# Provisional edge promotion
+promote_provisional = false  # Disable provisional promotion for strictness
+promote_min_inliers = 3  # Stricter than default
+promote_min_correlation = 0.70  # Stricter than default
+promote_min_spread = 10.0  # Stricter than default
+promote_min_geometry = 45.0  # Stricter than default
+promote_min_neighbor = 0.30  # Stricter than default
+promote_angle_error_degrees = 5.0  # Stricter than default
+promote_translation_error = 8.0  # Stricter than default
+
+# Component expansion
+expand_components = false  # Disable expansion for strictness
+expand_min_support = 3  # Stricter than default
+expand_min_inliers = 3  # Stricter than default
+expand_strong_inliers = 4  # Stricter than default
+expand_min_strong_support = 2  # Stricter than default
+expand_min_spread = 10.0  # Stricter than default
+expand_max_hamming = 50.0  # Stricter than default
+expand_max_spectral = 5.0  # Stricter than default
+expand_min_geometry = 45.0  # Stricter than default
+expand_min_neighbor = 0.30  # Stricter than default
+expand_min_correlation = 0.70  # Stricter than default
+expand_max_residual = 3.5  # Stricter than default
+expand_angle_error_degrees = 5.0  # Stricter than default
+expand_translation_error = 8.0  # Stricter than default
+expand_spectral_weight = 25.0  # Stricter than default
+ncc_min_pixels = 50  # Stricter than default
+expand_relaxed_min_support = 3  # Stricter than default
+expand_relaxed_max_hamming = 10.0  # Stricter than default
+expand_relaxed_min_overlap_ratio = 0.75  # Stricter than default
+expand_relaxed_min_geometry = 60.0  # Stricter than default
+expand_relaxed_min_neighbor = 0.60  # Stricter than default
+expand_cluster_max_residual = 4.0  # Stricter than default

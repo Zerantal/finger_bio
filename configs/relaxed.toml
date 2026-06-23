@@ -1,0 +1,96 @@
+# Relaxed stitch parameters for improved frame connectivity
+# Use this to accept more edges at the cost of potentially more false positives
+
+[measurement]
+# Feature matching and RANSAC
+min_inliers = 2
+ransac_error = 10.0  # Slightly relaxed
+
+# Threshold requirements
+min_correlation = 0.50  # Relaxed from 0.60
+min_geometry = 35.0  # Relaxed from 40.0
+min_neighbor = 0.20  # Relaxed from 0.25
+min_spread = 6.0  # Relaxed from 8.0
+max_hamming = 50.0  # Relaxed from 40.0
+max_residual = 5.0  # Relaxed from 4.5
+
+# Expansion-specific thresholds
+expansion_min_inliers = 2
+expansion_max_hamming = 80.0  # Relaxed from 64.0
+expansion_max_spectral = 9999.0
+expansion_max_residual = 5.5  # Relaxed from 4.5
+expansion_min_spread = 6.0  # Relaxed from 8.0
+expansion_min_geometry = 35.0  # Relaxed from 40.0
+expansion_min_neighbor = 0.20  # Relaxed from 0.25
+
+# Relaxed (lower) thresholds for component-crossing edges
+relaxed_min_inliers = 2
+relaxed_max_hamming = 20.0  # Relaxed from 12.0
+relaxed_max_residual = 6.0  # Relaxed from 5.0
+relaxed_min_overlap_ratio = 0.45  # Relaxed from 0.55
+relaxed_min_correlation = 0.40  # Relaxed from 0.50
+relaxed_min_geometry = 50.0  # Relaxed from 55.0
+relaxed_min_neighbor = 0.40  # Relaxed from 0.50
+relaxed_min_pixels = 150  # Relaxed from 200
+
+# Descriptor matching
+spectral_weight = 15.0  # Relaxed from 20.0
+spectral_max_distance = 1.0  # Relaxed from 0.8
+
+# Image overlap correlation
+ncc_step = 2
+ncc_min_pixels = 15  # Relaxed from 20
+ncc_weight = 40.0  # Relaxed from 50.0
+max_orientation_rms_degrees = 5.0
+max_pair_distance_rms = 2.0
+corroboration_max_orientation_rms_degrees = 5.0
+corroboration_max_pair_distance_rms = 2.0
+
+[acceptance]
+# Base acceptance (relaxed)
+base_min_inliers = 2  # Relaxed from 3
+base_min_correlation = 0.65  # Relaxed from 0.75
+min_geometry = 35.0  # Relaxed from 40.0
+min_neighbor = 0.20  # Relaxed from 0.25
+
+# Cycle confirmation
+cycle_confirm = false
+cycle_min_inliers = 2
+cycle_min_geometry = 0.0
+cycle_min_neighbor = 0.0
+cycle_angle_error_degrees = 10.0  # Relaxed from 8.0
+cycle_translation_error = 15.0  # Relaxed from 12.0
+
+# Provisional edge promotion
+promote_provisional = true
+promote_min_inliers = 2
+promote_min_correlation = 0.50  # Relaxed from 0.60
+promote_min_spread = 6.0  # Relaxed from 8.0
+promote_min_geometry = 35.0  # Relaxed from 40.0
+promote_min_neighbor = 0.20  # Relaxed from 0.25
+promote_angle_error_degrees = 8.0
+promote_translation_error = 10.0  # Relaxed from 8.0
+
+# Component expansion
+expand_components = true
+expand_min_support = 2
+expand_min_inliers = 2
+expand_strong_inliers = 3
+expand_min_strong_support = 1
+expand_min_spread = 6.0  # Relaxed from 8.0
+expand_max_hamming = 80.0  # Relaxed from 64.0
+expand_max_spectral = 9999.0
+expand_min_geometry = 35.0  # Relaxed from 40.0
+expand_min_neighbor = 0.20  # Relaxed from 0.25
+expand_min_correlation = 0.50  # Relaxed from 0.60
+expand_max_residual = 5.5  # Relaxed from 4.5
+expand_angle_error_degrees = 10.0  # Relaxed from 8.0
+expand_translation_error = 15.0  # Relaxed from 12.0
+expand_spectral_weight = 15.0  # Relaxed from 20.0
+ncc_min_pixels = 15  # Relaxed from 20
+expand_relaxed_min_support = 2
+expand_relaxed_max_hamming = 25.0  # Relaxed from 14.0
+expand_relaxed_min_overlap_ratio = 0.55  # Relaxed from 0.65
+expand_relaxed_min_geometry = 50.0  # Relaxed from 55.0
+expand_relaxed_min_neighbor = 0.40  # Relaxed from 0.50
+expand_cluster_max_residual = 7.0  # Relaxed from 6.0

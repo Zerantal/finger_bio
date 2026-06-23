@@ -1,0 +1,96 @@
+# Default stitch parameters
+# These match the built-in defaults from finger_bio_core
+
+[measurement]
+# Feature matching and RANSAC
+min_inliers = 2
+ransac_error = 8.0
+
+# Threshold requirements
+min_correlation = 0.60
+min_geometry = 40.0
+min_neighbor = 0.25
+min_spread = 8.0
+max_hamming = 40.0
+max_residual = 4.5
+
+# Expansion-specific thresholds
+expansion_min_inliers = 2
+expansion_max_hamming = 64.0
+expansion_max_spectral = 9999.0
+expansion_max_residual = 4.5
+expansion_min_spread = 8.0
+expansion_min_geometry = 40.0
+expansion_min_neighbor = 0.25
+
+# Relaxed (lower) thresholds for component-crossing edges
+relaxed_min_inliers = 2
+relaxed_max_hamming = 12.0
+relaxed_max_residual = 5.0
+relaxed_min_overlap_ratio = 0.55
+relaxed_min_correlation = 0.50
+relaxed_min_geometry = 55.0
+relaxed_min_neighbor = 0.50
+relaxed_min_pixels = 200
+
+# Descriptor matching
+spectral_weight = 20.0
+spectral_max_distance = 0.8
+
+# Image overlap correlation
+ncc_step = 2
+ncc_min_pixels = 20
+ncc_weight = 50.0
+max_orientation_rms_degrees = 3.0
+max_pair_distance_rms = 1.25
+corroboration_max_orientation_rms_degrees = 4.0
+corroboration_max_pair_distance_rms = 1.4
+
+[acceptance]
+# Base acceptance (strict)
+base_min_inliers = 3
+base_min_correlation = 0.75
+min_geometry = 40.0
+min_neighbor = 0.25
+
+# Cycle confirmation (graph consistency verification)
+cycle_confirm = true
+cycle_min_inliers = 2
+cycle_min_geometry = 0.0
+cycle_min_neighbor = 0.0
+cycle_angle_error_degrees = 8.0
+cycle_translation_error = 12.0
+
+# Provisional edge promotion (allowing lower quality if consistent with graph)
+promote_provisional = true
+promote_min_inliers = 2
+promote_min_correlation = 0.60
+promote_min_spread = 8.0
+promote_min_geometry = 40.0
+promote_min_neighbor = 0.25
+promote_angle_error_degrees = 6.0
+promote_translation_error = 8.0
+
+# Component expansion (extending placements to unmatched frames)
+expand_components = true
+expand_min_support = 2
+expand_min_inliers = 2
+expand_strong_inliers = 3
+expand_min_strong_support = 1
+expand_min_spread = 8.0
+expand_max_hamming = 64.0
+expand_max_spectral = 9999.0
+expand_min_geometry = 40.0
+expand_min_neighbor = 0.25
+expand_min_correlation = 0.60
+expand_max_residual = 4.5
+expand_angle_error_degrees = 8.0
+expand_translation_error = 12.0
+expand_spectral_weight = 20.0
+ncc_min_pixels = 20
+expand_relaxed_min_support = 2
+expand_relaxed_max_hamming = 14.0
+expand_relaxed_min_overlap_ratio = 0.65
+expand_relaxed_min_geometry = 55.0
+expand_relaxed_min_neighbor = 0.50
+expand_cluster_max_residual = 6.0

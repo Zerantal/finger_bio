@@ -11,16 +11,17 @@
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
 use finger_bio_core::{
-    DescriptorMode, EdgeAcceptanceConfig, EdgeMeasurementConfig, Feature, FeatureConfig,
-    ForegroundConfig, GrayImage, ImageDimensions, MatchConfig, MosaicEdge, PatchEvidence,
-    SimilarityTransform, apply_edge_acceptance, connected_components, extract_features,
-    measure_mosaic_edge, ridge_foreground_confidence, transform_angle_error_degrees,
-    transform_translation_error,
+    DescriptorEvidence, DescriptorMode, EdgeAcceptanceConfig, EdgeMeasurementConfig, Feature,
+    FeatureConfig, ForegroundConfig, GrayImage, ImageDimensions, MatchConfig, MosaicEdge,
+    PatchEvidence, SimilarityTransform, apply_edge_acceptance, connected_components,
+    extract_features, measure_descriptor_edge, measure_mosaic_edge, patch_overlap_ratio,
+    ridge_foreground_confidence, transform_angle_error_degrees, transform_translation_error,
 };
 use rand::prelude::*;
 use rand_distr::{Distribution, Normal};
@@ -44,6 +45,7 @@ enum DescriptorChoice {
     Context,
     Hybrid,
     Profile,
+    Structural,
 }
 
 impl From<DescriptorChoice> for DescriptorMode {
@@ -53,6 +55,7 @@ impl From<DescriptorChoice> for DescriptorMode {
             DescriptorChoice::Context => Self::Context,
             DescriptorChoice::Hybrid => Self::Hybrid,
             DescriptorChoice::Profile => Self::Profile,
+            DescriptorChoice::Structural => Self::Structural,
         }
     }
 }
@@ -95,8 +98,16 @@ pub struct MosaicOptions {
     patch_height: usize,
     #[arg(long, default_value_t = 64)]
     max_features: usize,
+    #[arg(long, default_value_t = 2)]
+    nonmax_radius: usize,
     #[arg(long, value_enum, default_value_t = DescriptorChoice::Random)]
     descriptor_mode: DescriptorChoice,
+    /// Legacy mode: allow enhanced frame pixels to validate descriptor matches.
+    #[arg(long)]
+    image_assisted: bool,
+    /// Deterministically permute sampled patches before stitching.
+    #[arg(long)]
+    patch_order_seed: Option<u64>,
     #[arg(long, default_value_t = 75.0)]
     min_response_pct: f64,
     #[arg(long, default_value_t = 0.18)]
@@ -110,7 +121,7 @@ pub struct MosaicOptions {
     no_ridge_foreground: bool,
     #[arg(long, default_value_t = 7)]
     foreground_radius: usize,
-    #[arg(long, default_value_t = 5.0)]
+    #[arg(long, default_value_t = 3.0)]
     foreground_low_stddev: f64,
     #[arg(long, default_value_t = 12.0)]
     foreground_high_stddev: f64,
@@ -130,6 +141,14 @@ pub struct MosaicOptions {
     mutual: bool,
     #[arg(long, default_value_t = 8.0)]
     ransac_error: f64,
+    #[arg(long, default_value_t = 3.0)]
+    max_orientation_rms_degrees: f64,
+    #[arg(long, default_value_t = 1.25)]
+    max_pair_distance_rms: f64,
+    #[arg(long, default_value_t = 4.0)]
+    corroboration_max_orientation_rms_degrees: f64,
+    #[arg(long, default_value_t = 1.4)]
+    corroboration_max_pair_distance_rms: f64,
     #[arg(long, default_value_t = 20.0)]
     spectral_weight: f64,
     #[arg(long, default_value_t = 0.8)]
@@ -152,7 +171,7 @@ pub struct MosaicOptions {
     edge_min_corr: f64,
     #[arg(long, default_value_t = 0.75)]
     edge_base_min_corr: f64,
-    #[arg(long)]
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     edge_cycle_confirm: bool,
     #[arg(long, default_value_t = 2)]
     edge_cycle_min_inliers: usize,
@@ -248,6 +267,9 @@ pub struct MosaicSimArgs {
     identity: Option<String>,
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// Path to TOML configuration file with measurement and acceptance parameters.
+    #[arg(long)]
+    params: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -264,6 +286,9 @@ pub struct MosaicBatchArgs {
     batch_seed: u64,
     #[arg(long, default_value = "1,2,3")]
     seeds: String,
+    /// Path to TOML configuration file with measurement and acceptance parameters.
+    #[arg(long)]
+    params: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -300,6 +325,8 @@ struct SimulationResult {
     poses: Vec<Option<SimilarityTransform>>,
     ground_truth: Vec<SimilarityTransform>,
     coverage: CoverageMetrics,
+    edge_audit: EdgeAuditMetrics,
+    graph_signature: u64,
     runtime_seconds: f64,
 }
 
@@ -315,14 +342,32 @@ struct CoverageMetrics {
     placed_qualified_patches: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct EdgeAuditMetrics {
+    overlapping_pairs: usize,
+    correct_accepted_edges: usize,
+    bad_accepted_edges: usize,
+    edge_precision: f64,
+    edge_recall: f64,
+    ground_truth_largest_component: usize,
+    correct_largest_component: usize,
+    recoverable_component_recall: f64,
+}
+
 pub fn run_sim_command(arguments: &MosaicSimArgs) -> AppResult<()> {
     validate_options(&arguments.options)?;
+    let params = if let Some(params_path) = &arguments.params {
+        Some(crate::stitch::StitchParams::from_file(params_path)?)
+    } else {
+        None
+    };
     let result = run_simulation(
         &arguments.options,
         arguments.identity.as_deref(),
         arguments.seed,
         &arguments.output_dir,
         false,
+        params.as_ref(),
     )?;
     println!(
         "mosaic simulation complete: {}",
@@ -358,6 +403,11 @@ pub fn run_sim_command(arguments: &MosaicSimArgs) -> AppResult<()> {
 
 pub fn run_batch_command(arguments: &MosaicBatchArgs) -> AppResult<()> {
     validate_options(&arguments.options)?;
+    let params = if let Some(params_path) = &arguments.params {
+        Some(crate::stitch::StitchParams::from_file(params_path)?)
+    } else {
+        None
+    };
     let seeds = parse_seeds(&arguments.seeds)?;
     let sources = discover_sources(&arguments.options.inputs)?;
     let mut identities = if arguments.identity.is_empty() {
@@ -389,7 +439,14 @@ pub fn run_batch_command(arguments: &MosaicBatchArgs) -> AppResult<()> {
             total,
             identity
         );
-        let result = run_simulation(&arguments.options, Some(identity), *seed, &output, true)?;
+        let result = run_simulation(
+            &arguments.options,
+            Some(identity),
+            *seed,
+            &output,
+            true,
+            params.as_ref(),
+        )?;
         let row = summary_row(
             &run_id,
             identity,
@@ -440,6 +497,19 @@ fn validate_options(options: &MosaicOptions) -> AppResult<()> {
     if options.jobs == 0 || options.chunksize == 0 {
         return Err("jobs and chunksize must be positive".into());
     }
+    if !options.max_orientation_rms_degrees.is_finite()
+        || options.max_orientation_rms_degrees <= 0.0
+        || !options.max_pair_distance_rms.is_finite()
+        || options.max_pair_distance_rms <= 0.0
+        || !options
+            .corroboration_max_orientation_rms_degrees
+            .is_finite()
+        || options.corroboration_max_orientation_rms_degrees <= 0.0
+        || !options.corroboration_max_pair_distance_rms.is_finite()
+        || options.corroboration_max_pair_distance_rms <= 0.0
+    {
+        return Err("descriptor geometry thresholds must be finite and positive".into());
+    }
     if let Some(patches) = options.patches {
         let minimum = if matches!(options.sample_mode, SampleMode::Grid) {
             1
@@ -469,6 +539,7 @@ fn run_simulation(
     seed: u64,
     output_dir: &Path,
     batch_defaults: bool,
+    params: Option<&crate::stitch::StitchParams>,
 ) -> AppResult<SimulationResult> {
     let started = Instant::now();
     fs::create_dir_all(output_dir)?;
@@ -478,7 +549,13 @@ fn run_simulation(
     let sources = discover_sources(&options.inputs)?;
     let source = choose_source(&sources, identity, seed)?;
     let source_image = load_source(&source.path)?;
-    let raw = sample_patches(options, &source, &source_image, seed)?;
+    let mut raw = sample_patches(options, &source, &source_image, seed)?;
+    if let Some(order_seed) = options.patch_order_seed {
+        raw.shuffle(&mut StdRng::seed_from_u64(order_seed));
+        for (index, patch) in raw.iter_mut().enumerate() {
+            patch.index = index;
+        }
+    }
     let feature_config = feature_config(options);
     let patches: Vec<_> = pool.install(|| {
         raw.into_par_iter()
@@ -497,7 +574,11 @@ fn run_simulation(
             .collect::<Result<Vec<_>, finger_bio_core::FeatureError>>()
     })?;
 
-    let measurement = measurement_config(options);
+    let measurement = if let Some(p) = params {
+        p.to_measurement_config()
+    } else {
+        measurement_config(options)
+    };
     let pairs: Vec<_> = (0..patches.len())
         .flat_map(|first| (first + 1..patches.len()).map(move |second| (first, second)))
         .collect();
@@ -505,35 +586,60 @@ fn run_simulation(
         pairs
             .par_iter()
             .map(|(first, second)| {
-                measure_mosaic_edge(
-                    PatchEvidence {
-                        index: *first,
-                        enhanced_image: &patches[*first].enhanced,
-                        foreground: &patches[*first].foreground,
-                        features: &patches[*first].features,
-                    },
-                    PatchEvidence {
-                        index: *second,
-                        enhanced_image: &patches[*second].enhanced,
-                        foreground: &patches[*second].foreground,
-                        features: &patches[*second].features,
-                    },
-                    measurement,
-                )
+                let (first, second) = if patches[*first].raw.name <= patches[*second].raw.name {
+                    (*first, *second)
+                } else {
+                    (*second, *first)
+                };
+                if options.image_assisted {
+                    measure_mosaic_edge(
+                        PatchEvidence {
+                            index: first,
+                            enhanced_image: &patches[first].enhanced,
+                            foreground: &patches[first].foreground,
+                            features: &patches[first].features,
+                        },
+                        PatchEvidence {
+                            index: second,
+                            enhanced_image: &patches[second].enhanced,
+                            foreground: &patches[second].foreground,
+                            features: &patches[second].features,
+                        },
+                        measurement,
+                    )
+                } else {
+                    measure_descriptor_edge(
+                        DescriptorEvidence {
+                            index: first,
+                            dimensions: patches[first].raw.image.dimensions(),
+                            features: &patches[first].features,
+                        },
+                        DescriptorEvidence {
+                            index: second,
+                            dimensions: patches[second].raw.image.dimensions(),
+                            features: &patches[second].features,
+                        },
+                        measurement,
+                    )
+                }
             })
             .collect()
     });
     apply_edge_acceptance(
         patches.len(),
         &mut edges,
-        acceptance_config(options, batch_defaults),
+        if let Some(p) = params {
+            p.to_acceptance_config()
+        } else {
+            acceptance_config(options, batch_defaults)
+        },
     );
     let ground_truth: Vec<_> = patches
         .iter()
         .map(|patch| patch_to_source_transform(&patch.raw, options))
         .collect();
     let poses = build_poses(
-        patches.len(),
+        &patches,
         &edges,
         &ground_truth,
         !options.no_place_components,
@@ -546,12 +652,16 @@ fn run_simulation(
         &edges,
         options,
     );
+    let edge_audit = edge_audit_metrics(&patches, &edges, &ground_truth, options);
+    let graph_signature = graph_signature(&patches, &edges);
     let result = SimulationResult {
         patches,
         edges,
         poses,
         ground_truth,
         coverage,
+        edge_audit,
+        graph_signature,
         runtime_seconds: started.elapsed().as_secs_f64(),
     };
     write_run_outputs(output_dir, &result, options, batch_defaults)?;
@@ -564,7 +674,7 @@ fn feature_config(options: &MosaicOptions) -> FeatureConfig {
         min_response_percentile: options.min_response_pct,
         min_coherence: options.min_coherence,
         border: options.border,
-        nonmax_radius: 4,
+        nonmax_radius: options.nonmax_radius,
         descriptor_mode: options.descriptor_mode.into(),
         foreground: ForegroundConfig {
             enabled: !options.no_foreground_mask,
@@ -607,6 +717,12 @@ fn measurement_config(options: &MosaicOptions) -> EdgeMeasurementConfig {
         ncc_step: options.ncc_step,
         ncc_min_pixels: options.ncc_min_pixels,
         ncc_weight: options.ncc_weight,
+        max_orientation_rms_degrees: options.max_orientation_rms_degrees,
+        max_pair_distance_rms: options.max_pair_distance_rms,
+        corroboration_max_orientation_rms_degrees: options
+            .corroboration_max_orientation_rms_degrees,
+        corroboration_max_pair_distance_rms: options.corroboration_max_pair_distance_rms,
+        ..EdgeMeasurementConfig::default()
     }
 }
 
@@ -647,6 +763,7 @@ fn acceptance_config(options: &MosaicOptions, batch_defaults: bool) -> EdgeAccep
         expand_translation_error: options.expand_translation_error,
         expand_spectral_weight: options.expand_spectral_weight,
         ncc_min_pixels: options.ncc_min_pixels,
+        ..EdgeAcceptanceConfig::default()
     }
 }
 
@@ -975,11 +1092,12 @@ fn patch_to_source_transform(patch: &RawPatch, options: &MosaicOptions) -> Simil
 }
 
 fn build_poses(
-    node_count: usize,
+    patches: &[MosaicPatch],
     edges: &[MosaicEdge],
     ground_truth: &[SimilarityTransform],
     place_components: bool,
 ) -> Vec<Option<SimilarityTransform>> {
+    let node_count = patches.len();
     let mut adjacency = vec![Vec::new(); node_count];
     let mut accepted: Vec<_> = edges.iter().filter(|edge| edge.accepted).collect();
     accepted.sort_by(|left, right| right.score.total_cmp(&left.score));
@@ -1000,7 +1118,12 @@ fn build_poses(
     for component in selected {
         let anchor = *component
             .iter()
-            .max_by_key(|node| adjacency[**node].len())
+            .max_by(|left, right| {
+                adjacency[**left]
+                    .len()
+                    .cmp(&adjacency[**right].len())
+                    .then_with(|| patches[**right].raw.name.cmp(&patches[**left].raw.name))
+            })
             .unwrap();
         poses[anchor] = Some(ground_truth[anchor]);
         let mut queue = VecDeque::from([anchor]);
@@ -1086,6 +1209,119 @@ fn coverage_metrics(
         qualified_patches,
         placed_qualified_patches,
     }
+}
+
+const AUDIT_MIN_TRUTH_OVERLAP: f64 = 0.20;
+
+fn edge_audit_metrics(
+    patches: &[MosaicPatch],
+    edges: &[MosaicEdge],
+    ground_truth: &[SimilarityTransform],
+    options: &MosaicOptions,
+) -> EdgeAuditMetrics {
+    let mut truth_adjacency = vec![Vec::new(); patches.len()];
+    let mut correct_adjacency = vec![Vec::new(); patches.len()];
+    let mut overlapping_pairs = 0;
+    let mut correct_accepted_edges = 0;
+    let mut bad_accepted_edges = 0;
+    for edge in edges {
+        let truth = ground_truth[edge.b].inverse().compose(ground_truth[edge.a]);
+        let truth_overlap = patch_overlap_ratio(
+            patches[edge.a].raw.image.width(),
+            patches[edge.a].raw.image.height(),
+            truth,
+            2,
+        );
+        let overlapping = truth_overlap >= AUDIT_MIN_TRUTH_OVERLAP;
+        if overlapping {
+            overlapping_pairs += 1;
+            truth_adjacency[edge.a].push(edge.b);
+            truth_adjacency[edge.b].push(edge.a);
+        }
+        if !edge.accepted {
+            continue;
+        }
+        let correct = overlapping
+            && transform_angle_error_degrees(edge.transform_ab, truth) <= options.audit_max_angle
+            && transform_translation_error(edge.transform_ab, truth)
+                <= options.audit_max_translation;
+        if correct {
+            correct_accepted_edges += 1;
+            correct_adjacency[edge.a].push(edge.b);
+            correct_adjacency[edge.b].push(edge.a);
+        } else {
+            bad_accepted_edges += 1;
+        }
+    }
+    let ground_truth_largest_component = largest_adjacency_component(&truth_adjacency);
+    let correct_largest_component = largest_adjacency_component(&correct_adjacency);
+    EdgeAuditMetrics {
+        overlapping_pairs,
+        correct_accepted_edges,
+        bad_accepted_edges,
+        edge_precision: safe_ratio(
+            correct_accepted_edges as f64,
+            (correct_accepted_edges + bad_accepted_edges) as f64,
+        ),
+        edge_recall: safe_ratio(correct_accepted_edges as f64, overlapping_pairs as f64),
+        ground_truth_largest_component,
+        correct_largest_component,
+        recoverable_component_recall: safe_ratio(
+            correct_largest_component as f64,
+            ground_truth_largest_component as f64,
+        ),
+    }
+}
+
+fn largest_adjacency_component(adjacency: &[Vec<usize>]) -> usize {
+    let mut seen = vec![false; adjacency.len()];
+    let mut largest = 0;
+    for start in 0..adjacency.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut size = 0;
+        let mut queue = VecDeque::from([start]);
+        while let Some(current) = queue.pop_front() {
+            size += 1;
+            for neighbor in &adjacency[current] {
+                if !seen[*neighbor] {
+                    seen[*neighbor] = true;
+                    queue.push_back(*neighbor);
+                }
+            }
+        }
+        largest = largest.max(size);
+    }
+    largest
+}
+
+fn graph_signature(patches: &[MosaicPatch], edges: &[MosaicEdge]) -> u64 {
+    let mut records = edges
+        .iter()
+        .filter(|edge| edge.accepted)
+        .map(|edge| {
+            let left = &patches[edge.a].raw.name;
+            let right = &patches[edge.b].raw.name;
+            let (first, second, transform) = if left <= right {
+                (left, right, edge.transform_ab)
+            } else {
+                (right, left, edge.transform_ab.inverse())
+            };
+            (
+                first.as_str(),
+                second.as_str(),
+                (transform.angle * 1_000_000.0).round_ties_even() as i64,
+                (transform.tx * 1_000.0).round_ties_even() as i64,
+                (transform.ty * 1_000.0).round_ties_even() as i64,
+            )
+        })
+        .collect::<Vec<_>>();
+    records.sort_unstable();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    records.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn foreground_union(
@@ -1723,7 +1959,7 @@ fn write_edges_csv(output: &Path, result: &SimulationResult) -> AppResult<()> {
             .then_with(|| right.score.total_cmp(&left.score))
     });
     let mut text = String::from(
-        "a,b,component_id,accepted,base_accepted,provisional,cycle_confirmed,expanded,inliers,avg_hamming,avg_spectral,residual_rms,inlier_spread,overlap_ratio,overlap_ncc,overlap_corr,overlap_pixels,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty,gt_angle_error_deg,gt_translation_error\n",
+        "a,b,evidence_kind,descriptor_geometry_accepted,descriptor_corroboration_candidate,component_id,accepted,base_accepted,relaxed_accepted,provisional,cycle_confirmed,expanded,promotion_support,inliers,distinct_hypotheses,second_best_inliers,inlier_margin,hypothesis_score_margin,orientation_rms_deg,pair_distance_rms,avg_hamming,avg_spectral,residual_rms,inlier_spread,estimated_overlap_ratio,overlap_ncc,overlap_corr,overlap_pixels,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty,truth_overlap_ratio,gt_angle_error_deg,gt_translation_error\n",
     );
     for edge in edges {
         let truth = result.ground_truth[edge.b]
@@ -1734,18 +1970,32 @@ fn write_edges_csv(output: &Path, result: &SimulationResult) -> AppResult<()> {
         } else {
             0
         };
+        let truth_overlap = patch_overlap_ratio(
+            result.patches[edge.a].raw.image.width(),
+            result.patches[edge.a].raw.image.height(),
+            truth,
+            2,
+        );
         text.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{:.2},{:.4},{:.2},{:.2},{:.3},{:.4},{:.4},{},{:.3},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2}\n",
+            "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.4},{:.2},{:.2},{:.3},{:.4},{:.4},{},{:.3},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.3},{:.2},{:.2}\n",
             result.patches[edge.a].raw.name,
             result.patches[edge.b].raw.name,
+            edge.evidence_kind,
+            yes_no(edge.descriptor_geometry_accepted),
+            yes_no(edge.descriptor_corroboration_candidate),
             component,
-            yes_no(edge.accepted), yes_no(edge.base_accepted), yes_no(edge.provisional),
-            yes_no(edge.cycle_confirmed), yes_no(edge.expanded), edge.inliers,
+            yes_no(edge.accepted), yes_no(edge.base_accepted), yes_no(edge.relaxed_accepted),
+            yes_no(edge.provisional),
+            yes_no(edge.cycle_confirmed), yes_no(edge.expanded), edge.promotion_support, edge.inliers,
+            edge.distinct_hypotheses, edge.second_best_inliers, edge.inlier_margin,
+            edge.hypothesis_score_margin,
+            edge.orientation_rms_degrees, edge.pair_distance_rms,
             edge.average_hamming, edge.average_spectral, edge.residual_rms, edge.inlier_spread,
             edge.overlap_ratio, edge.overlap_ncc, edge.overlap_correlation, edge.overlap_pixels,
             edge.neighbor_consistency, edge.neighbor_hits, edge.neighbor_total,
             edge.geometry_score, edge.score, edge.transform_ab.angle.to_degrees(),
             edge.transform_ab.tx, edge.transform_ab.ty,
+            truth_overlap,
             transform_angle_error_degrees(edge.transform_ab, truth),
             transform_translation_error(edge.transform_ab, truth),
         ));
@@ -1763,7 +2013,7 @@ fn write_report(
     let components = connected_components(result.patches.len(), &result.edges);
     let estimated = result.poses.iter().flatten().count();
     let mut report = format!(
-        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
+        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
         options.patch_width,
         options.patch_height,
         result.patches.len(),
@@ -1773,6 +2023,11 @@ fn write_report(
             .edges
             .iter()
             .filter(|edge| edge.base_accepted)
+            .count(),
+        result
+            .edges
+            .iter()
+            .filter(|edge| edge.descriptor_corroboration_candidate)
             .count(),
         result.edges.iter().filter(|edge| edge.accepted).count(),
         result.edges.iter().filter(|edge| edge.provisional).count(),
@@ -1800,7 +2055,9 @@ fn write_report(
         result.runtime_seconds,
     );
     report.push_str(&format!(
-        "\nrequested_patches: {}\nsample_step_x: {}\nsample_step_y: {}\nforeground_mask: {}\nridge_foreground: {}\nforeground_erosion_radius: {}\nforeground_low_stddev: {:.2}\nforeground_high_stddev: {:.2}\nmin_foreground_support: {:.3}\nmean_foreground_coverage: {:.4}\n",
+        "\nevidence_mode: {}\ngraph_signature: {:016x}\nrequested_patches: {}\nsample_step_x: {}\nsample_step_y: {}\nforeground_mask: {}\nridge_foreground: {}\nforeground_erosion_radius: {}\nforeground_low_stddev: {:.2}\nforeground_high_stddev: {:.2}\nmin_foreground_support: {:.3}\nmean_foreground_coverage: {:.4}\n",
+        if options.image_assisted { "image-assisted-legacy" } else { "descriptor-only" },
+        result.graph_signature,
         options
             .patches
             .map(|value| value.to_string())
@@ -1819,6 +2076,30 @@ fn write_report(
             .map(|patch| patch.foreground_coverage)
             .sum::<f64>()
             / result.patches.len().max(1) as f64,
+    ));
+    if !options.image_assisted {
+        report.push_str(
+            "stitching_evidence: descriptors-and-feature-geometry-only\nsource_image_use: simulation-generation-and-ground-truth-evaluation-only\n",
+        );
+        report.push_str(&format!(
+            "max_orientation_rms_degrees: {:.2}\nmax_pair_distance_rms: {:.2}\ncorroboration_max_orientation_rms_degrees: {:.2}\ncorroboration_max_pair_distance_rms: {:.2}\n",
+            options.max_orientation_rms_degrees,
+            options.max_pair_distance_rms,
+            options.corroboration_max_orientation_rms_degrees,
+            options.corroboration_max_pair_distance_rms,
+        ));
+    }
+    report.push_str(&format!(
+        "\nedge_audit_metrics:\ntruth_overlap_threshold: {:.4}\noverlapping_pairs: {}\ncorrect_accepted_edges: {}\nbad_accepted_edges: {}\nedge_precision: {:.4}\nedge_recall: {:.4}\nground_truth_largest_component: {}\ncorrect_largest_component: {}\nrecoverable_component_recall: {:.4}\n",
+        AUDIT_MIN_TRUTH_OVERLAP,
+        result.edge_audit.overlapping_pairs,
+        result.edge_audit.correct_accepted_edges,
+        result.edge_audit.bad_accepted_edges,
+        result.edge_audit.edge_precision,
+        result.edge_audit.edge_recall,
+        result.edge_audit.ground_truth_largest_component,
+        result.edge_audit.correct_largest_component,
+        result.edge_audit.recoverable_component_recall,
     ));
     report.push_str(&format!(
         "\ncoverage_metrics:\nsource_capture_coverage: {:.4}\nsource_placed_coverage: {:.4}\nrecoverable_coverage: {:.4}\nreconstruction_iou: {:.4}\nplacement_precision: {:.4}\nlargest_component_foreground_ratio: {:.4}\nqualified_foreground_threshold: 0.1000\nqualified_patches: {}\nplaced_qualified_patches: {}\nqualified_patch_recall: {:.4}\n",
@@ -1853,7 +2134,15 @@ struct SummaryRow {
     accepted_edges: usize,
     expanded_edges: usize,
     provisional_edges: usize,
+    correct_accepted_edges: usize,
     bad_accepted_edges: usize,
+    overlapping_pairs: usize,
+    edge_precision: f64,
+    edge_recall: f64,
+    ground_truth_largest_component: usize,
+    correct_largest_component: usize,
+    recoverable_component_recall: f64,
+    graph_signature: u64,
     estimated_patches: usize,
     linked_estimated_patches: usize,
     components: usize,
@@ -1873,25 +2162,10 @@ fn summary_row(
     seed: u64,
     output: &Path,
     result: &SimulationResult,
-    options: &MosaicOptions,
+    _options: &MosaicOptions,
 ) -> SummaryRow {
     let components = connected_components(result.patches.len(), &result.edges);
     let (_, component_ids) = component_map(result.patches.len(), &result.edges);
-    let bad = result
-        .edges
-        .iter()
-        .filter(|edge| {
-            if !edge.accepted {
-                return false;
-            }
-            let truth = result.ground_truth[edge.b]
-                .inverse()
-                .compose(result.ground_truth[edge.a]);
-            transform_angle_error_degrees(edge.transform_ab, truth) > options.audit_max_angle
-                || transform_translation_error(edge.transform_ab, truth)
-                    > options.audit_max_translation
-        })
-        .count();
     let linked: Vec<_> = result
         .poses
         .iter()
@@ -1919,7 +2193,15 @@ fn summary_row(
         accepted_edges: result.edges.iter().filter(|edge| edge.accepted).count(),
         expanded_edges: result.edges.iter().filter(|edge| edge.expanded).count(),
         provisional_edges: result.edges.iter().filter(|edge| edge.provisional).count(),
-        bad_accepted_edges: bad,
+        correct_accepted_edges: result.edge_audit.correct_accepted_edges,
+        bad_accepted_edges: result.edge_audit.bad_accepted_edges,
+        overlapping_pairs: result.edge_audit.overlapping_pairs,
+        edge_precision: result.edge_audit.edge_precision,
+        edge_recall: result.edge_audit.edge_recall,
+        ground_truth_largest_component: result.edge_audit.ground_truth_largest_component,
+        correct_largest_component: result.edge_audit.correct_largest_component,
+        recoverable_component_recall: result.edge_audit.recoverable_component_recall,
+        graph_signature: result.graph_signature,
         estimated_patches: result.poses.iter().flatten().count(),
         linked_estimated_patches: linked.len(),
         components: components.len(),
@@ -1945,21 +2227,30 @@ fn write_batch_outputs(
     options: &MosaicOptions,
 ) -> AppResult<()> {
     let mut csv = String::from(
-        "run_id,identity,seed,output_dir,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,bad_accepted_edges,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,jobs,edge_min_corr,edge_base_min_corr,edge_min_inliers,edge_base_min_inliers,edge_max_hamming,edge_min_spread,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
+        "run_id,identity,seed,output_dir,evidence_mode,graph_signature,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,correct_accepted_edges,bad_accepted_edges,overlapping_pairs,edge_precision,edge_recall,ground_truth_largest_component,correct_largest_component,recoverable_component_recall,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,jobs,edge_min_corr,edge_base_min_corr,edge_min_inliers,edge_base_min_inliers,edge_max_hamming,edge_min_spread,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
     );
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{:.3},{:.3},{},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
+            "{},{},{},{},{},{:016x},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{},{:.4},{},{},{},{},{},{},{},{},{},{:.2},{},{:.3},{:.3},{},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
             csv_escape(&row.run_id),
             csv_escape(&row.identity),
             row.seed,
             csv_escape(&row.output_dir.display().to_string()),
+            if options.image_assisted { "image-assisted-legacy" } else { "descriptor-only" },
+            row.graph_signature,
             row.patches,
             row.pairwise_edges,
             row.accepted_edges,
             row.expanded_edges,
             row.provisional_edges,
+            row.correct_accepted_edges,
             row.bad_accepted_edges,
+            row.overlapping_pairs,
+            row.edge_precision,
+            row.edge_recall,
+            row.ground_truth_largest_component,
+            row.correct_largest_component,
+            row.recoverable_component_recall,
             row.estimated_patches,
             row.linked_estimated_patches,
             row.components,
@@ -1994,8 +2285,19 @@ fn write_batch_outputs(
     fs::write(output.join("mosaic-batch-summary.csv"), csv)?;
     let estimated: Vec<_> = rows.iter().map(|row| row.estimated_patches).collect();
     let largest: Vec<_> = rows.iter().map(|row| row.largest_component).collect();
+    let correct_total = rows
+        .iter()
+        .map(|row| row.correct_accepted_edges)
+        .sum::<usize>();
+    let bad_total = rows.iter().map(|row| row.bad_accepted_edges).sum::<usize>();
+    let overlapping_total = rows.iter().map(|row| row.overlapping_pairs).sum::<usize>();
     let report = format!(
-        "FT9201 mosaic batch validation\n==============================\n\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\nbad_accepted_edges_total: {}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
+        "FT9201 mosaic batch validation\n==============================\n\nevidence_mode: {}\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\noverlapping_pairs_total: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nedge_precision_macro_mean: {:.4}\nedge_recall_macro_mean: {:.4}\nrecoverable_component_recall_mean: {:.4}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
+        if options.image_assisted {
+            "image-assisted-legacy"
+        } else {
+            "descriptor-only"
+        },
         rows.len(),
         identities.len(),
         seeds
@@ -2004,7 +2306,17 @@ fn write_batch_outputs(
             .collect::<Vec<_>>()
             .join(","),
         options.jobs,
-        rows.iter().map(|row| row.bad_accepted_edges).sum::<usize>(),
+        overlapping_total,
+        correct_total,
+        bad_total,
+        safe_ratio(correct_total as f64, (correct_total + bad_total) as f64),
+        safe_ratio(correct_total as f64, overlapping_total as f64),
+        rows.iter().map(|row| row.edge_precision).sum::<f64>() / rows.len().max(1) as f64,
+        rows.iter().map(|row| row.edge_recall).sum::<f64>() / rows.len().max(1) as f64,
+        rows.iter()
+            .map(|row| row.recoverable_component_recall)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
         min_median_max(&estimated),
         min_median_max(&largest),
         rows.iter()
@@ -2240,7 +2552,10 @@ mod tests {
             patch_width: 64,
             patch_height: 80,
             max_features: 64,
+            nonmax_radius: 2,
             descriptor_mode: DescriptorChoice::Random,
+            image_assisted: false,
+            patch_order_seed: None,
             min_response_pct: 75.0,
             min_coherence: 0.18,
             border: 10,
@@ -2257,6 +2572,10 @@ mod tests {
             ratio: 0.85,
             mutual: true,
             ransac_error: 8.0,
+            max_orientation_rms_degrees: 3.0,
+            max_pair_distance_rms: 1.25,
+            corroboration_max_orientation_rms_degrees: 4.0,
+            corroboration_max_pair_distance_rms: 1.4,
             spectral_weight: 20.0,
             spectral_max_distance: 0.8,
             edge_min_inliers: 2,
@@ -2268,7 +2587,7 @@ mod tests {
             edge_min_neighbor: 0.25,
             edge_base_min_corr: 0.75,
             edge_min_corr: 0.6,
-            edge_cycle_confirm: false,
+            edge_cycle_confirm: true,
             edge_cycle_min_inliers: 2,
             edge_cycle_min_geometry: 0.0,
             edge_cycle_min_neighbor: 0.0,
@@ -2363,5 +2682,13 @@ mod tests {
         assert!((soft_intersection(&first, &second) - 1.0).abs() < f64::EPSILON);
         assert!((soft_union(&first, &second) - 2.0).abs() < f64::EPSILON);
         assert!(safe_ratio(1.0, 0.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn largest_adjacency_component_counts_isolated_nodes() {
+        let adjacency = vec![vec![1], vec![0, 2], vec![1], Vec::new()];
+        assert_eq!(largest_adjacency_component(&adjacency), 3);
+        assert_eq!(largest_adjacency_component(&[Vec::new(), Vec::new()]), 1);
+        assert_eq!(largest_adjacency_component(&[]), 0);
     }
 }

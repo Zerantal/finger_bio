@@ -110,6 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("context", DescriptorMode::Context),
         ("hybrid", DescriptorMode::Hybrid),
         ("profile", DescriptorMode::Profile),
+        ("structural", DescriptorMode::Structural),
     ] {
         let extraction = extract_features(
             &image,

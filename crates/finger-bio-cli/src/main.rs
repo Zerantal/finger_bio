@@ -1,4 +1,6 @@
+mod frames;
 mod mosaic;
+mod stitch;
 
 use clap::{Parser, Subcommand};
 
@@ -18,12 +20,21 @@ enum Command {
     MosaicSim(mosaic::MosaicSimArgs),
     /// Run mosaic simulation for several identities and seeds.
     MosaicBatch(mosaic::MosaicBatchArgs),
+    /// Greedily stitch real captured 64x80 frames into a diagnostic mosaic.
+    FrameStitch(frames::FrameStitchArgs),
+    /// Verify captured probe frames against a descriptor-only enrollment template.
+    FrameVerify(frames::FrameVerifyArgs),
+    /// Analyze real captured 64x80 frames as an enrollment coverage sequence.
+    CoverageAnalyze(frames::CoverageAnalyzeArgs),
 }
 
 fn main() {
     let result = match Cli::parse().command {
         Command::MosaicSim(arguments) => mosaic::run_sim_command(&arguments),
         Command::MosaicBatch(arguments) => mosaic::run_batch_command(&arguments),
+        Command::FrameStitch(arguments) => frames::run_frame_stitch_command(&arguments),
+        Command::FrameVerify(arguments) => frames::run_frame_verify_command(&arguments),
+        Command::CoverageAnalyze(arguments) => frames::run_coverage_analyze_command(&arguments),
     };
     if let Err(error) = result {
         eprintln!("error: {error}");

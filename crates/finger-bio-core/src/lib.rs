@@ -15,9 +15,10 @@ pub use features::{
     ForegroundConfig, extract_features,
 };
 pub use graph::{
-    EdgeAcceptanceConfig, EdgeMeasurementConfig, MosaicEdge, PatchEvidence, apply_edge_acceptance,
-    connected_components, measure_mosaic_edge, predicted_transform_between,
-    transform_angle_error_degrees, transform_translation_error,
+    DescriptorEvidence, EdgeAcceptanceConfig, EdgeEvidenceKind, EdgeMeasurementConfig, MosaicEdge,
+    PatchEvidence, apply_edge_acceptance, connected_components, measure_descriptor_edge,
+    measure_mosaic_edge, predicted_transform_between, transform_angle_error_degrees,
+    transform_translation_error,
 };
 pub use image::{GrayImage, ImageError};
 pub use matching::{

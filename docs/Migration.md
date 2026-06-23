@@ -127,6 +127,33 @@ controlled partial-sensor patches, and performs feature extraction and all
 pairwise edge measurements in parallel with Rayon. Pair collection remains
 deterministically ordered regardless of worker count.
 
+It also provides `frame-stitch`, `frame-verify`, and `coverage-analyze` for real captured
+FT9201-sized (`64x80`) enrollment frames stored as raw or PGM files. These
+commands accept either a capture directory or explicit frame paths and port the
+existing Python diagnostic workflow into the Rust CLI:
+
+- `frame-stitch` writes `contact-sheet.pgm`, `mosaic.pgm`, and
+  `stitch-report.txt`.
+- `frame-verify` builds a descriptor-only template from graph-supported
+  and complementary enrollment frames and writes per-probe, per-subtemplate,
+  and template-selection CSVs. Its default coverage policy keeps supported
+  frames first, then adds the highest-quality isolated frames up to 18
+  subtemplates; use `--template-selection supported` for the Stage 4 policy.
+  Verification also writes `descriptor-rarity.csv`. Rarity is an IDF-like
+  enrollment-frame frequency weight and may only rescue a probe through two
+  separately geometry-qualified subtemplate edges; it never turns one weak
+  match into an acceptance. The four-inlier primary tier uses Hamming `<=14`
+  after a broader cross-impression negative matrix exposed a borderline false
+  accept at the earlier `<=16` setting. Hybrid verification also extracts an
+  independent Profile descriptor view. This second view is deliberately only
+  a bounded witness: one edge must have at least five inliers, average Hamming
+  `<=16`, and pass the same pair-distance, residual, spread, neighborhood, and
+  geometry gates. Profile corroboration and rarity rescue are not allowed.
+  `profile-pairwise-verification.csv` records every witness edge, and
+  `--no-profile-witness` reproduces the Stage 6 Hybrid-only policy.
+- `coverage-analyze` writes `coverage-contact-sheet.pgm`,
+  `coverage-mosaic.pgm`, `coverage-placements.csv`, and `coverage-report.txt`.
+
 ```sh
 cargo run --release -p finger-bio-cli --bin finger-bio -- mosaic-sim \
   ~/Documents/fingerprint-datasets/FVC2002_DB3_B \
@@ -137,6 +164,16 @@ cargo run --release -p finger-bio-cli --bin finger-bio -- mosaic-batch \
   ~/Documents/fingerprint-datasets/FVC2002_DB3_B \
   --output-dir /tmp/finger-bio-mosaic-batch \
   --identities 10 --seeds 1,2,3 --patches 30 --jobs 16
+
+cargo run --release -p finger-bio-cli --bin finger-bio -- frame-stitch \
+  captures/pcap-enrollment-stitch
+
+cargo run --release -p finger-bio-cli --bin finger-bio -- frame-verify \
+  captures/pcap-enrollment-stitch captures/verification-probes \
+  --output-dir /tmp/finger-bio-verification
+
+cargo run --release -p finger-bio-cli --bin finger-bio -- coverage-analyze \
+  captures/pcap-enrollment-stitch --target-pixels 20000 --min-spread95 40
 ```
 
 Each run emits sampled RAW/PGM patches, `patches.csv`, complete pairwise edge
