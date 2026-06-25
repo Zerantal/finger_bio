@@ -2806,10 +2806,13 @@ spectral distance. Edge thresholds and `avg_hamming` outputs still use the raw
 binary descriptor distance; `avg_spectral` / `avg_inlier_spectral` are reported
 separately so spectral remains a hint rather than a hard veto.
 
-`mosaic-sim` also writes descriptor visual diagnostics under `descriptors/`:
-`*-features.pgm` overlays keypoints and ridge orientations, `*-descriptor-bits.pgm`
-shows binary descriptor bitmaps, and `*-spectral.pgm` shows the oriented
-spectral descriptor grids. Use `--no-descriptor-visuals` to skip them.
+`mosaic-sim` also writes descriptor visual diagnostics under `descriptors/`.
+Each frame gets a `*-descriptor-gallery.png` containing captioned, 4x-upscaled
+tiles for the frame, Gabor/foreground diagnostics, keypoint overlays, topology
+masks/events, descriptor bitmaps, and oriented spectral descriptor grids.
+Topology and descriptor annotations are drawn after upscaling and include
+per-tile legends for endpoint classes, event kinds, and branch-direction
+arrows. Use `--no-descriptor-visuals` to skip them.
 
 Component expansion experiment:
 

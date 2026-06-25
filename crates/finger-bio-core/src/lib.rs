@@ -12,7 +12,8 @@ pub mod preprocess;
 
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
-    ForegroundConfig, extract_features,
+    ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
+    RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction, extract_features,
 };
 pub use graph::{
     DescriptorEvidence, EdgeAcceptanceConfig, EdgeEvidenceKind, EdgeMeasurementConfig, MosaicEdge,
@@ -22,10 +23,11 @@ pub use graph::{
 };
 pub use image::{GrayImage, ImageError};
 pub use matching::{
-    FeatureMatch, MatchConfig, NeighborConsistency, OverlapCorrelation, RansacResult,
-    SimilarityTransform, angle_diff, axial_angle_delta, edge_geometry_score, feature_spread,
-    image_overlap_ncc, image_overlap_ncc_masked, match_features, neighbor_consistency,
-    patch_overlap_ratio, ransac_similarity, spectral_distance, transform_residuals,
+    FeatureMatch, MatchConfig, NeighborConsistency, OverlapCorrelation, RansacHypothesis,
+    RansacResult, SimilarityTransform, angle_diff, axial_angle_delta, edge_geometry_score,
+    feature_spread, image_overlap_ncc, image_overlap_ncc_masked, match_features,
+    neighbor_consistency, patch_overlap_ratio, ransac_similarity, spectral_distance,
+    transform_residuals,
 };
 pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,

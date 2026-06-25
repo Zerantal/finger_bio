@@ -133,7 +133,40 @@ commands accept either a capture directory or explicit frame paths and port the
 existing Python diagnostic workflow into the Rust CLI:
 
 - `frame-stitch` writes `contact-sheet.pgm`, `mosaic.pgm`, and
-  `stitch-report.txt`.
+  `stitch-report.txt`. It also writes diagnostic `topology-events.csv` and
+  per-frame `descriptors/*-descriptor-gallery.png` diagnostic galleries.
+  Topology extraction uses a ridge-aware confidence mask independently of the
+  appearance descriptor,
+  skeleton crossing numbers for endings and bifurcations, and aligned ending
+  pairs for candidate ridge gaps. Events within five pixels of a low-contact
+  or sensor boundary are suppressed. These Stage 8 events are diagnostic only
+  and do not yet affect edge acceptance. `topology-pairwise.csv` reports
+  same-type topology support under each descriptor-estimated transform, making
+  it possible to measure repeatability on trusted overlaps before topology is
+  admitted as matching evidence. Stage 9 adds `hypothesis-pairwise.csv` and
+  `hypothesis-inliers.csv`, which expose every distinct descriptor hypothesis
+  retained by deterministic RANSAC, their per-hypothesis topology support, and
+  the inlier feature coordinates behind each alternate transform. These files
+  are diagnostic only and are intended to surface plausible non-winning frame
+  overlaps before topology is allowed to influence ranking. The subsequent
+  soft-topology stage preserves ridge continuations and junctions that cross
+  uncertain Gabor evidence rather than forcing an early hard ending. Every
+  RANSAC hypothesis is scored against these events in
+  `hypothesis-pairwise.csv`: anchor support records transformed spatial
+  agreement, while geometry support additionally requires compatible branch
+  directions. `hypothesis-soft-matches.csv` exposes individual event
+  correspondences, position and direction errors, and confidence-weighted
+  scores. Junction approach length is not compared because it describes the
+  local uncertain span rather than an invariant fingerprint feature;
+  continuation gap length is compared. Soft junction branch directions are fit
+  over longer skeleton ridge courses around the junction, after skipping the
+  first noisy pixels adjacent to the candidate. A separate `branch_anomaly`
+  soft-topology kind records weak Gabor-supported branch-like structures that
+  are not yet reliable enough to score as normal junction evidence. These
+  anomalies are exported and shown in descriptor galleries, but are excluded
+  from the current soft-support match score until repeatability can be
+  established across enrollment frames. Soft topology remains diagnostic-only
+  until repeatability and false-pair separation are established.
 - `frame-verify` builds a descriptor-only template from graph-supported
   and complementary enrollment frames and writes per-probe, per-subtemplate,
   and template-selection CSVs. Its default coverage policy keeps supported
@@ -232,21 +265,25 @@ strong-edge correlation requirement remains `0.75`. This admits borderline
 but mutually supported foreground overlaps without weakening the initial graph
 anchors.
 
-When descriptor visuals are enabled, `descriptors/`
-contains the canonical grayscale Python-compatible PGMs plus annotated colour
-PNGs:
+When descriptor visuals are enabled, `descriptors/` contains one captioned,
+4x-upscaled PNG gallery per frame. Each gallery consolidates the raw frame,
+Gabor and foreground diagnostics, keypoint overlays, topology masks/events,
+trace diagnostics, descriptor-bit sheets, and spectral sheets:
 
-- keypoint markers vary from red to green with coherence, with cyan ridge
-  orientation strokes;
+- keypoint, topology, endpoint, and soft-topology annotations are drawn after
+  upscaling so direction arrows and fork arms are not quantized to source-frame
+  pixels;
+- per-tile legends identify endpoint classes, topology event kinds, and branch
+  direction arrows;
 - descriptor bits use blue for zero, amber for one, and gray for padding;
 - spectral coefficients use a perceptually ordered violet/teal/yellow palette.
 
 Rust uses a deterministic seeded ChaCha RNG rather than Python's Mersenne
 Twister. A seed is reproducible within the Rust implementation, but does not
 select byte-identical patches to the same Python seed. Rust now emits the same
-feature overlays, descriptor-bit contact sheets, and spectral contact sheets as
-Python for `mosaic-sim`; batch mode can enable them with
-`--descriptor-visuals`.
+diagnostic content as the Python feature overlays, descriptor-bit contact
+sheets, and spectral contact sheets for `mosaic-sim`, but grouped into
+per-frame gallery PNGs; batch mode can enable them with `--descriptor-visuals`.
 
 ### Exact Rust/Python Comparison
 
@@ -266,6 +303,24 @@ harness verifies patch bytes, visualization PGM bytes, every discrete edge/graph
 field, and all numeric pairwise diagnostics, then writes
 `comparison-report.txt` with differences and wall-clock runtimes. Current smoke
 tests pass with byte-identical visualization files and zero edge differences.
+
+### Conservative Ridge Topology
+
+Topology diagnostics no longer thin the complete dark Gabor ridge bands or
+close endpoint gaps. Gabor response and Gabor-derived orientation coherence
+produce a three-state evidence map: hard ridge, hard valley, and uncertain.
+The hard skeleton is formed from transverse ridge-centre minima only; ambiguous
+pixels cannot create graph connectivity. Components shorter than four pixels
+are discarded as isolated evidence.
+
+Descriptor visual output now includes `*-topology-evidence.png`, where black is
+hard ridge, white is hard valley, and gray is uncertain, together with the
+separate `*-topology-uncertainty.{pgm,png}` mask. A ridge ending at uncertainty
+is classified separately from ordinary and border-truncated endpoints in
+`topology-endpoints.csv`. `topology-soft.csv` and `*-topology-soft.png` report
+uncertainty-supported endpoint continuations and junction hypotheses. These
+events are compact descriptors derived during feature extraction; they do not
+retain source pixels and do not yet affect accepted frame-stitch edges.
 
 ## Compatibility Policy
 

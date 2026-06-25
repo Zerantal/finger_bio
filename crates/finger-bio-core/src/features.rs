@@ -8,6 +8,7 @@
 )]
 
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::error::Error;
 use std::f64::consts::PI;
 use std::fmt;
@@ -212,6 +213,77 @@ pub struct Feature {
     pub spectral: Vec<f64>,
 }
 
+/// A sparse ridge-topology event extracted before descriptor matching.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RidgeTopologyKind {
+    Ending,
+    Bifurcation,
+    Gap,
+}
+
+/// Boundary-aware ridge topology retained for diagnostics and future matching.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RidgeTopologyEvent {
+    pub kind: RidgeTopologyKind,
+    pub x: f64,
+    pub y: f64,
+    pub other_x: Option<f64>,
+    pub other_y: Option<f64>,
+    pub confidence: f64,
+    pub boundary_distance: f64,
+    pub directions: Vec<f64>,
+    pub gap_length: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RidgeEndpointClass {
+    Ordinary,
+    BorderTruncated,
+    UncertaintyTruncated,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RidgeTopologyEndpoint {
+    pub x: f64,
+    pub y: f64,
+    pub outward_direction: f64,
+    pub confidence: f64,
+    pub class: RidgeEndpointClass,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SoftTopologyKind {
+    Continuation,
+    Junction,
+    BranchAnomaly,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoftTopologyEvent {
+    pub kind: SoftTopologyKind,
+    pub x: f64,
+    pub y: f64,
+    pub other_x: Option<f64>,
+    pub other_y: Option<f64>,
+    pub confidence: f64,
+    pub directions: Vec<f64>,
+    pub length: f64,
+    pub uncertainty_fraction: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopologyExtraction {
+    pub binary: GrayImage,
+    pub uncertainty: GrayImage,
+    pub skeleton: GrayImage,
+    pub junction_candidates: Vec<RidgeTopologyEvent>,
+    pub trace_mask: GrayImage,
+    pub trace_junction_candidates: Vec<RidgeTopologyEvent>,
+    pub endpoints: Vec<RidgeTopologyEndpoint>,
+    pub soft_topology: Vec<SoftTopologyEvent>,
+    pub topology: Vec<RidgeTopologyEvent>,
+}
+
 /// Feature extraction output and reusable intermediate maps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeatureExtraction {
@@ -222,6 +294,15 @@ pub struct FeatureExtraction {
     pub foreground: GrayImage,
     pub foreground_coverage: f64,
     pub response: Vec<f64>,
+    pub topology_binary: GrayImage,
+    pub topology_uncertainty: GrayImage,
+    pub topology_skeleton: GrayImage,
+    pub topology_junction_candidates: Vec<RidgeTopologyEvent>,
+    pub topology_trace_mask: GrayImage,
+    pub topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
+    pub topology_endpoints: Vec<RidgeTopologyEndpoint>,
+    pub topology_soft: Vec<SoftTopologyEvent>,
+    pub topology: Vec<RidgeTopologyEvent>,
 }
 
 /// Invalid feature extraction configuration or preprocessing failure.
@@ -279,7 +360,7 @@ pub fn extract_features(
     } else {
         foreground_confidence(image, 0, -1.0, 0.0, 0)
     };
-    let confidence = if config.foreground.enabled && config.foreground.ridge_filter {
+    let topology_confidence = if config.foreground.enabled {
         ridge_foreground_confidence(
             image,
             config.foreground.radius,
@@ -291,14 +372,26 @@ pub fn extract_features(
     } else {
         eligibility_confidence.clone()
     };
+    let confidence = if config.foreground.enabled && config.foreground.ridge_filter {
+        topology_confidence.clone()
+    } else {
+        eligibility_confidence.clone()
+    };
     let foreground = confidence.unit_image();
     let foreground_coverage =
         confidence.values().iter().sum::<f64>() / confidence.values().len() as f64;
     let normalized_source = local_standardize_default(image);
     let normalized = apply_confidence(&normalized_source, &confidence);
     let gabor = gabor_bank_default(image)?;
-    let gabor_masked = apply_confidence(&gabor, &confidence);
     let orientation = orientation_and_coherence_default(&normalized_source);
+    let topology_orientation = orientation_and_coherence_default(&gabor);
+    let topology = extract_ridge_topology_with_orientation(
+        &gabor,
+        topology_confidence.values(),
+        topology_orientation.orientations(),
+        topology_orientation.coherence(),
+    );
+    let gabor_masked = apply_confidence(&gabor, &confidence);
     let response = sobel_magnitude(&gabor);
     let candidates = nonmax_keypoints(
         image.width(),
@@ -345,6 +438,15 @@ pub fn extract_features(
         foreground,
         foreground_coverage,
         response,
+        topology_binary: topology.binary,
+        topology_uncertainty: topology.uncertainty,
+        topology_skeleton: topology.skeleton,
+        topology_junction_candidates: topology.junction_candidates,
+        topology_trace_mask: topology.trace_mask,
+        topology_trace_junction_candidates: topology.trace_junction_candidates,
+        topology_endpoints: topology.endpoints,
+        topology_soft: topology.soft_topology,
+        topology: topology.topology,
     })
 }
 
@@ -821,6 +923,1885 @@ fn ridge_binary_patch(normalized: &[f64]) -> Vec<bool> {
     normalized.iter().map(|value| *value < 0.0).collect()
 }
 
+#[cfg(test)]
+fn extract_ridge_topology(gabor: &GrayImage, ridge_confidence: &[f64]) -> TopologyExtraction {
+    let orientation = orientation_and_coherence_default(gabor);
+    extract_ridge_topology_with_orientation(
+        gabor,
+        ridge_confidence,
+        orientation.orientations(),
+        orientation.coherence(),
+    )
+}
+
+fn extract_ridge_topology_with_orientation(
+    gabor: &GrayImage,
+    ridge_confidence: &[f64],
+    ridge_orientation: &[f64],
+    ridge_coherence: &[f64],
+) -> TopologyExtraction {
+    const MIN_EVENT_CONFIDENCE: f64 = 0.4;
+    // Leave enough room for a small topology neighborhood. Events closer to
+    // the sensor edge or a low-contact region are commonly manufactured by
+    // the foreground boundary rather than the ridge flow.
+    const MIN_BOUNDARY_DISTANCE: f64 = 5.0;
+    let width = gabor.width();
+    let height = gabor.height();
+    let evidence = gabor_ridge_evidence(gabor, Some(ridge_coherence));
+    let trace_mask = ridge_center_candidates(
+        gabor,
+        ridge_orientation,
+        ridge_coherence,
+        &evidence.hard_ridge,
+    );
+    // This is a ridge-centre graph, not the medial axis of a thresholded
+    // ridge area. In particular, uncertain pixels never become hard graph
+    // connectivity and no gap is closed before topology extraction.
+    let mut skeleton = skeletonize_binary(&trace_mask, width, height);
+    remove_small_skeleton_components(&mut skeleton, width, height, 4);
+    let junction_candidates =
+        topology_bifurcation_events(&skeleton, ridge_confidence, width, height, false);
+    let trace_junction_candidates = junction_candidates.clone();
+    let endpoints = classify_topology_endpoints(
+        &skeleton,
+        &evidence.uncertain,
+        ridge_confidence,
+        ridge_coherence,
+        width,
+        height,
+    );
+    let soft_topology = extract_soft_topology_events(
+        &endpoints,
+        &skeleton,
+        &evidence.hard_ridge,
+        &evidence.uncertain,
+        width,
+        height,
+    );
+    // The relaxed pass intentionally skeletonizes the broader dark Gabor
+    // ridge band instead of applying the stricter ridge-centre test. Weak
+    // bifurcation bridges can be visibly present in the Gabor image while
+    // failing the centre-minimum contrast test; those belong in soft topology
+    // as anomaly hypotheses rather than in the hard skeleton.
+    let mut relaxed_skeleton = skeletonize_binary(&evidence.relaxed_ridge, width, height);
+    remove_small_skeleton_components(&mut relaxed_skeleton, width, height, 4);
+    let relaxed_junction_candidates =
+        topology_bifurcation_events(&relaxed_skeleton, ridge_confidence, width, height, false);
+    let mut soft_topology = soft_topology;
+    soft_topology.extend(soft_junction_events_from_relaxed_candidates(
+        &relaxed_junction_candidates,
+        &soft_topology,
+        &junction_candidates,
+    ));
+    soft_topology.extend(soft_branch_anomaly_events(
+        gabor,
+        ridge_confidence,
+        ridge_orientation,
+        ridge_coherence,
+        &evidence,
+        &soft_topology,
+        &junction_candidates,
+    ));
+    let soft_topology = suppress_nearby_soft_events(soft_topology, 4.0);
+    let mut events = hard_ending_events(
+        &endpoints,
+        ridge_confidence,
+        width,
+        height,
+        MIN_EVENT_CONFIDENCE,
+        MIN_BOUNDARY_DISTANCE,
+    );
+    events.extend(junction_candidates.clone());
+    let mut events = suppress_nearby_topology_events(events, 3.0);
+    events.sort_by(|left, right| {
+        left.y
+            .total_cmp(&right.y)
+            .then_with(|| left.x.total_cmp(&right.x))
+            .then_with(|| topology_kind_order(left.kind).cmp(&topology_kind_order(right.kind)))
+    });
+    TopologyExtraction {
+        binary: boolean_image(width, height, &evidence.hard_ridge),
+        uncertainty: boolean_image(width, height, &evidence.uncertain),
+        skeleton: boolean_image(width, height, &skeleton),
+        junction_candidates,
+        trace_mask: boolean_image(width, height, &trace_mask),
+        trace_junction_candidates,
+        endpoints,
+        soft_topology,
+        topology: events,
+    }
+}
+
+fn topology_kind_order(kind: RidgeTopologyKind) -> usize {
+    match kind {
+        RidgeTopologyKind::Ending => 0,
+        RidgeTopologyKind::Bifurcation => 1,
+        RidgeTopologyKind::Gap => 2,
+    }
+}
+
+fn boolean_image(width: usize, height: usize, mask: &[bool]) -> GrayImage {
+    GrayImage::new(
+        crate::ImageDimensions { width, height },
+        mask.iter()
+            .map(|value| if *value { 255 } else { 0 })
+            .collect(),
+    )
+    .expect("boolean mask dimensions should match the image")
+}
+
+fn remove_small_skeleton_components(
+    skeleton: &mut [bool],
+    width: usize,
+    height: usize,
+    minimum_pixels: usize,
+) {
+    let mut visited = vec![false; skeleton.len()];
+    for seed in 0..skeleton.len() {
+        if visited[seed] || !skeleton[seed] {
+            continue;
+        }
+        let mut queue = VecDeque::from([seed]);
+        let mut component = Vec::new();
+        visited[seed] = true;
+        while let Some(index) = queue.pop_front() {
+            component.push(index);
+            for neighbor in neighbor_indexes(width, height, index % width, index / width) {
+                if !visited[neighbor] && skeleton[neighbor] {
+                    visited[neighbor] = true;
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+        if component.len() < minimum_pixels {
+            for index in component {
+                skeleton[index] = false;
+            }
+        }
+    }
+}
+
+struct RidgeEvidence {
+    hard_ridge: Vec<bool>,
+    relaxed_ridge: Vec<bool>,
+    uncertain: Vec<bool>,
+    #[allow(dead_code)]
+    hard_ridge_threshold: u8,
+    #[allow(dead_code)]
+    relaxed_ridge_threshold: u8,
+    #[allow(dead_code)]
+    hard_valley_threshold: u8,
+}
+
+fn gabor_ridge_evidence(gabor: &GrayImage, ridge_coherence: Option<&[f64]>) -> RidgeEvidence {
+    let split = gabor_otsu_threshold(gabor);
+    let (dark_sum, dark_count, light_sum, light_count) = gabor.pixels().iter().fold(
+        (0_u64, 0_u64, 0_u64, 0_u64),
+        |(dark_sum, dark_count, light_sum, light_count), pixel| {
+            if *pixel <= split {
+                (
+                    dark_sum + u64::from(*pixel),
+                    dark_count + 1,
+                    light_sum,
+                    light_count,
+                )
+            } else {
+                (
+                    dark_sum,
+                    dark_count,
+                    light_sum + u64::from(*pixel),
+                    light_count + 1,
+                )
+            }
+        },
+    );
+    let dark_mean = if dark_count == 0 {
+        0.0
+    } else {
+        dark_sum as f64 / dark_count as f64
+    };
+    let light_mean = if light_count == 0 {
+        255.0
+    } else {
+        light_sum as f64 / light_count as f64
+    };
+    // Use only the darkest part of the dark class as hard ridge evidence and
+    // the lightest part of the light class as hard valley evidence. Everything
+    // between them is deliberately censored from hard topology.
+    let hard_ridge_threshold = (dark_mean + 0.35 * (f64::from(split) - dark_mean)).round() as u8;
+    let hard_valley_threshold = (light_mean - 0.35 * (light_mean - f64::from(split))).round() as u8;
+    let hard_ridge = gabor
+        .pixels()
+        .iter()
+        .enumerate()
+        .map(|(index, pixel)| {
+            *pixel <= hard_ridge_threshold
+                && ridge_coherence.is_none_or(|coherence| coherence[index] >= 0.08)
+        })
+        .collect::<Vec<_>>();
+    let relaxed_ridge_threshold = split;
+    let relaxed_ridge = gabor
+        .pixels()
+        .iter()
+        .enumerate()
+        .map(|(index, pixel)| {
+            *pixel <= relaxed_ridge_threshold
+                && ridge_coherence.is_none_or(|coherence| coherence[index] >= 0.04)
+        })
+        .collect::<Vec<_>>();
+    let uncertain = gabor
+        .pixels()
+        .iter()
+        .enumerate()
+        .map(|(index, pixel)| {
+            (*pixel > hard_ridge_threshold && *pixel < hard_valley_threshold)
+                || (*pixel <= hard_ridge_threshold
+                    && ridge_coherence.is_some_and(|coherence| coherence[index] < 0.08))
+        })
+        .collect::<Vec<_>>();
+    RidgeEvidence {
+        hard_ridge,
+        relaxed_ridge,
+        uncertain,
+        hard_ridge_threshold,
+        relaxed_ridge_threshold,
+        hard_valley_threshold,
+    }
+}
+
+fn gabor_otsu_threshold(gabor: &GrayImage) -> u8 {
+    let mut histogram = [0_u64; 256];
+    for &pixel in gabor.pixels() {
+        histogram[pixel as usize] += 1;
+    }
+    let sample_count = gabor.pixels().len() as u64;
+    if sample_count == 0 {
+        return 127;
+    }
+
+    // Otsu's threshold is appropriate here because the Gabor response is
+    // deliberately close to bimodal: dark ridge responses and light valleys.
+    let total_sum = histogram
+        .iter()
+        .enumerate()
+        .map(|(value, count)| value as f64 * *count as f64)
+        .sum::<f64>();
+    let mut background_count = 0_u64;
+    let mut background_sum = 0.0;
+    let mut best_variance = -1.0;
+    let mut best_threshold = 127_u8;
+    for threshold in 0..=254_u8 {
+        let count = histogram[threshold as usize];
+        background_count += count;
+        background_sum += f64::from(threshold) * count as f64;
+        let foreground_count = sample_count - background_count;
+        if background_count == 0 || foreground_count == 0 {
+            continue;
+        }
+        let background_mean = background_sum / background_count as f64;
+        let foreground_mean = (total_sum - background_sum) / foreground_count as f64;
+        let between_variance = background_count as f64
+            * foreground_count as f64
+            * (background_mean - foreground_mean).powi(2);
+        if between_variance > best_variance {
+            best_variance = between_variance;
+            best_threshold = threshold;
+        }
+    }
+    best_threshold
+}
+
+fn classify_topology_endpoints(
+    skeleton: &[bool],
+    uncertainty: &[bool],
+    ridge_confidence: &[f64],
+    ridge_coherence: &[f64],
+    width: usize,
+    height: usize,
+) -> Vec<RidgeTopologyEndpoint> {
+    let mut endpoints = Vec::new();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let index = y * width + x;
+            if !skeleton[index]
+                || binary_transition_count(&neighbor_ring_at(skeleton, width, x, y)) != 1
+            {
+                continue;
+            }
+            let Some(inward_direction) =
+                endpoint_course_direction(skeleton, width, height, x, y, 8)
+            else {
+                continue;
+            };
+            let outward_direction = wrap_angle(inward_direction + PI);
+            let geometric_boundary = x.min(y).min(width - 1 - x).min(height - 1 - y);
+            let class = if geometric_boundary <= 2 {
+                RidgeEndpointClass::BorderTruncated
+            } else if endpoint_points_into_uncertainty(
+                uncertainty,
+                width,
+                height,
+                x,
+                y,
+                outward_direction,
+                5,
+            ) {
+                RidgeEndpointClass::UncertaintyTruncated
+            } else {
+                RidgeEndpointClass::Ordinary
+            };
+            endpoints.push(RidgeTopologyEndpoint {
+                x: x as f64,
+                y: y as f64,
+                outward_direction,
+                confidence: ridge_confidence[index].max(ridge_coherence[index]),
+                class,
+            });
+        }
+    }
+    endpoints
+}
+
+fn endpoint_course_direction(
+    skeleton: &[bool],
+    width: usize,
+    height: usize,
+    start_x: usize,
+    start_y: usize,
+    max_steps: usize,
+) -> Option<f64> {
+    let start = start_y * width + start_x;
+    let mut previous = start;
+    let mut current = neighbor_indexes(width, height, start_x, start_y)
+        .into_iter()
+        .find(|neighbor| skeleton[*neighbor])?;
+    let mut previous_direction = ((current / width) as f64 - start_y as f64)
+        .atan2((current % width) as f64 - start_x as f64);
+    for _ in 1..max_steps {
+        let candidates = neighbor_indexes(width, height, current % width, current / width)
+            .into_iter()
+            .filter(|neighbor| skeleton[*neighbor] && *neighbor != previous)
+            .collect::<Vec<_>>();
+        let Some(next) = candidates.into_iter().min_by(|left, right| {
+            let direction = |candidate: usize| {
+                ((candidate / width) as f64 - (current / width) as f64)
+                    .atan2((candidate % width) as f64 - (current % width) as f64)
+            };
+            directional_angle_error(previous_direction, direction(*left)).total_cmp(
+                &directional_angle_error(previous_direction, direction(*right)),
+            )
+        }) else {
+            break;
+        };
+        previous_direction = ((next / width) as f64 - (current / width) as f64)
+            .atan2((next % width) as f64 - (current % width) as f64);
+        previous = current;
+        current = next;
+    }
+    Some(
+        ((current / width) as f64 - start_y as f64)
+            .atan2((current % width) as f64 - start_x as f64),
+    )
+}
+
+fn endpoint_points_into_uncertainty(
+    uncertainty: &[bool],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    outward_direction: f64,
+    distance: usize,
+) -> bool {
+    let normal_x = -outward_direction.sin();
+    let normal_y = outward_direction.cos();
+    (1..=distance).any(|step| {
+        let half_width = (step as f64 * 0.4).ceil().min(2.0) as isize;
+        (-half_width..=half_width).any(|offset| {
+            let sample_x =
+                (x as f64 + outward_direction.cos() * step as f64 + normal_x * offset as f64)
+                    .round() as isize;
+            let sample_y =
+                (y as f64 + outward_direction.sin() * step as f64 + normal_y * offset as f64)
+                    .round() as isize;
+            sample_x >= 0
+                && sample_y >= 0
+                && sample_x < width as isize
+                && sample_y < height as isize
+                && uncertainty[sample_y as usize * width + sample_x as usize]
+        })
+    })
+}
+
+fn hard_ending_events(
+    endpoints: &[RidgeTopologyEndpoint],
+    ridge_confidence: &[f64],
+    width: usize,
+    height: usize,
+    min_event_confidence: f64,
+    min_boundary_distance: f64,
+) -> Vec<RidgeTopologyEvent> {
+    endpoints
+        .iter()
+        .filter(|endpoint| {
+            endpoint.class == RidgeEndpointClass::Ordinary
+                && endpoint.confidence >= min_event_confidence
+        })
+        .filter_map(|endpoint| {
+            let x = endpoint.x as usize;
+            let y = endpoint.y as usize;
+            let boundary_distance =
+                topology_boundary_distance(ridge_confidence, width, height, x, y, 10);
+            (boundary_distance >= min_boundary_distance).then_some(RidgeTopologyEvent {
+                kind: RidgeTopologyKind::Ending,
+                x: endpoint.x,
+                y: endpoint.y,
+                other_x: None,
+                other_y: None,
+                confidence: endpoint.confidence,
+                boundary_distance,
+                directions: vec![wrap_angle(endpoint.outward_direction + PI)],
+                gap_length: None,
+            })
+        })
+        .collect()
+}
+
+fn extract_soft_topology_events(
+    endpoints: &[RidgeTopologyEndpoint],
+    skeleton: &[bool],
+    hard_ridge: &[bool],
+    uncertainty: &[bool],
+    width: usize,
+    height: usize,
+) -> Vec<SoftTopologyEvent> {
+    let mut censored = endpoints
+        .iter()
+        .filter(|endpoint| endpoint.class == RidgeEndpointClass::UncertaintyTruncated)
+        .collect::<Vec<_>>();
+    censored.sort_by(|left, right| right.confidence.total_cmp(&left.confidence));
+    censored.truncate(24);
+    let mut events = Vec::new();
+
+    for first in 0..censored.len() {
+        for second in first + 1..censored.len() {
+            let a = censored[first];
+            let b = censored[second];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let distance = dx.hypot(dy);
+            if !(2.0..=12.0).contains(&distance) {
+                continue;
+            }
+            let direction = dy.atan2(dx);
+            let first_error = directional_angle_error(a.outward_direction, direction);
+            let second_error =
+                directional_angle_error(b.outward_direction, wrap_angle(direction + PI));
+            if first_error > 35.0_f64.to_radians() || second_error > 35.0_f64.to_radians() {
+                continue;
+            }
+            let (uncertainty_fraction, valley_fraction) =
+                topology_line_evidence(hard_ridge, uncertainty, width, height, a.x, a.y, b.x, b.y);
+            if uncertainty_fraction < 0.35 || valley_fraction > 0.35 {
+                continue;
+            }
+            let alignment = 1.0 - (first_error + second_error) / (2.0 * 35.0_f64.to_radians());
+            events.push(SoftTopologyEvent {
+                kind: SoftTopologyKind::Continuation,
+                x: a.x,
+                y: a.y,
+                other_x: Some(b.x),
+                other_y: Some(b.y),
+                confidence: a.confidence.min(b.confidence)
+                    * uncertainty_fraction
+                    * alignment.max(0.0),
+                directions: vec![a.outward_direction, b.outward_direction],
+                length: distance,
+                uncertainty_fraction,
+            });
+        }
+    }
+
+    for endpoint in &censored {
+        let mut best: Option<SoftTopologyEvent> = None;
+        let min_x = (endpoint.x as usize).saturating_sub(14);
+        let max_x = (endpoint.x as usize + 14).min(width - 2);
+        let min_y = (endpoint.y as usize).saturating_sub(14);
+        let max_y = (endpoint.y as usize + 14).min(height - 2);
+        for target_y in min_y.max(1)..=max_y {
+            for target_x in min_x.max(1)..=max_x {
+                let target = target_y * width + target_x;
+                if !skeleton[target]
+                    || binary_transition_count(&neighbor_ring_at(
+                        skeleton, width, target_x, target_y,
+                    )) != 2
+                {
+                    continue;
+                }
+                let dx = target_x as f64 - endpoint.x;
+                let dy = target_y as f64 - endpoint.y;
+                let distance = dx.hypot(dy);
+                if !(2.0..=14.0).contains(&distance) {
+                    continue;
+                }
+                let approach_error =
+                    directional_angle_error(endpoint.outward_direction, dy.atan2(dx));
+                if approach_error > 40.0_f64.to_radians() {
+                    continue;
+                }
+                let (uncertainty_fraction, valley_fraction) = topology_line_evidence(
+                    hard_ridge,
+                    uncertainty,
+                    width,
+                    height,
+                    endpoint.x,
+                    endpoint.y,
+                    target_x as f64,
+                    target_y as f64,
+                );
+                if uncertainty_fraction < 0.2 || valley_fraction > 0.45 {
+                    continue;
+                }
+                let mut branches =
+                    skeleton_course_branches(skeleton, width, height, target_x, target_y, 18);
+                branches.push(SkeletonBranch {
+                    direction: (endpoint.y - target_y as f64).atan2(endpoint.x - target_x as f64),
+                    length: distance,
+                    reaches_edge: false,
+                });
+                deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
+                let Some(directions) = topology_bifurcation_signature(&branches) else {
+                    continue;
+                };
+                let alignment = 1.0 - approach_error / 40.0_f64.to_radians();
+                let candidate = SoftTopologyEvent {
+                    kind: SoftTopologyKind::Junction,
+                    x: target_x as f64,
+                    y: target_y as f64,
+                    other_x: Some(endpoint.x),
+                    other_y: Some(endpoint.y),
+                    confidence: endpoint.confidence * uncertainty_fraction * alignment.max(0.0),
+                    directions,
+                    length: distance,
+                    uncertainty_fraction,
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|current| candidate.confidence > current.confidence)
+                {
+                    best = Some(candidate);
+                }
+            }
+        }
+        if let Some(candidate) = best {
+            events.push(candidate);
+        }
+    }
+
+    for first in 0..censored.len() {
+        for second in first + 1..censored.len() {
+            for third in second + 1..censored.len() {
+                let branches = [censored[first], censored[second], censored[third]];
+                let center_x = branches.iter().map(|endpoint| endpoint.x).sum::<f64>() / 3.0;
+                let center_y = branches.iter().map(|endpoint| endpoint.y).sum::<f64>() / 3.0;
+                let mut branch_geometry = Vec::new();
+                let mut support_total = 0.0;
+                let mut alignment_total = 0.0;
+                let mut valid = true;
+                for endpoint in branches {
+                    let dx = center_x - endpoint.x;
+                    let dy = center_y - endpoint.y;
+                    let distance = dx.hypot(dy);
+                    let alignment_error =
+                        directional_angle_error(endpoint.outward_direction, dy.atan2(dx));
+                    if !(2.0..=10.0).contains(&distance) || alignment_error > 40.0_f64.to_radians()
+                    {
+                        valid = false;
+                        break;
+                    }
+                    let (uncertainty_fraction, valley_fraction) = topology_line_evidence(
+                        hard_ridge,
+                        uncertainty,
+                        width,
+                        height,
+                        endpoint.x,
+                        endpoint.y,
+                        center_x,
+                        center_y,
+                    );
+                    if uncertainty_fraction < 0.25 || valley_fraction > 0.4 {
+                        valid = false;
+                        break;
+                    }
+                    support_total += uncertainty_fraction;
+                    alignment_total += 1.0 - alignment_error / 40.0_f64.to_radians();
+                    branch_geometry.push(SkeletonBranch {
+                        direction: (endpoint.y - center_y).atan2(endpoint.x - center_x),
+                        length: distance,
+                        reaches_edge: false,
+                    });
+                }
+                if !valid {
+                    continue;
+                }
+                let Some(directions) = topology_bifurcation_signature(&branch_geometry) else {
+                    continue;
+                };
+                let uncertainty_fraction = support_total / 3.0;
+                let confidence = branches
+                    .iter()
+                    .map(|endpoint| endpoint.confidence)
+                    .reduce(f64::min)
+                    .unwrap_or(0.0)
+                    * uncertainty_fraction
+                    * (alignment_total / 3.0).max(0.0);
+                events.push(SoftTopologyEvent {
+                    kind: SoftTopologyKind::Junction,
+                    x: center_x,
+                    y: center_y,
+                    other_x: None,
+                    other_y: None,
+                    confidence,
+                    directions,
+                    length: branch_geometry
+                        .iter()
+                        .map(|branch| branch.length)
+                        .sum::<f64>()
+                        / 3.0,
+                    uncertainty_fraction,
+                });
+            }
+        }
+    }
+    suppress_nearby_soft_events(events, 4.0)
+}
+
+fn skeleton_course_branches(
+    skeleton: &[bool],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    max_steps: usize,
+) -> Vec<SkeletonBranch> {
+    let start = y * width + x;
+    let anchor_x = x as f64;
+    let anchor_y = y as f64;
+    let mut branches = Vec::new();
+    for neighbor in neighbor_indexes(width, height, x, y)
+        .into_iter()
+        .filter(|neighbor| skeleton[*neighbor])
+    {
+        let mut previous = start;
+        let mut current = neighbor;
+        let mut length = pixel_step_length(start, neighbor, width);
+        let mut samples = vec![neighbor];
+        let mut previous_direction =
+            ((current / width) as f64 - y as f64).atan2((current % width) as f64 - x as f64);
+        for _ in 1..max_steps {
+            let candidates = neighbor_indexes(width, height, current % width, current / width)
+                .into_iter()
+                .filter(|candidate| {
+                    skeleton[*candidate] && *candidate != previous && !samples.contains(candidate)
+                })
+                .collect::<Vec<_>>();
+            let Some(next) = candidates.into_iter().min_by(|left, right| {
+                let direction = |candidate: usize| {
+                    ((candidate / width) as f64 - (current / width) as f64)
+                        .atan2((candidate % width) as f64 - (current % width) as f64)
+                };
+                directional_angle_error(previous_direction, direction(*left)).total_cmp(
+                    &directional_angle_error(previous_direction, direction(*right)),
+                )
+            }) else {
+                break;
+            };
+            let next_direction = ((next / width) as f64 - (current / width) as f64)
+                .atan2((next % width) as f64 - (current % width) as f64);
+            if directional_angle_error(previous_direction, next_direction) > 75.0_f64.to_radians() {
+                break;
+            }
+            previous_direction = ((next / width) as f64 - (current / width) as f64)
+                .atan2((next % width) as f64 - (current % width) as f64);
+            previous = current;
+            current = next;
+            length += pixel_step_length(previous, current, width);
+            samples.push(current);
+        }
+        let Some(direction) = fit_skeleton_course_direction(anchor_x, anchor_y, &samples, width)
+        else {
+            continue;
+        };
+        let current_x = current % width;
+        let current_y = current / width;
+        branches.push(SkeletonBranch {
+            direction,
+            length,
+            reaches_edge: current_x <= 1
+                || current_y <= 1
+                || current_x + 2 >= width
+                || current_y + 2 >= height,
+        });
+    }
+    branches
+}
+
+fn fit_skeleton_course_direction(
+    anchor_x: f64,
+    anchor_y: f64,
+    samples: &[usize],
+    width: usize,
+) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let fit_start = samples.len().min(2);
+    let fit_samples = if samples.len() > fit_start + 2 {
+        &samples[fit_start..]
+    } else {
+        samples
+    };
+    let mean_x = fit_samples
+        .iter()
+        .map(|index| (*index % width) as f64)
+        .sum::<f64>()
+        / fit_samples.len() as f64;
+    let mean_y = fit_samples
+        .iter()
+        .map(|index| (*index / width) as f64)
+        .sum::<f64>()
+        / fit_samples.len() as f64;
+    let mut cov_xx = 0.0;
+    let mut cov_xy = 0.0;
+    let mut cov_yy = 0.0;
+    for sample in fit_samples {
+        let dx = (*sample % width) as f64 - mean_x;
+        let dy = (*sample / width) as f64 - mean_y;
+        cov_xx += dx * dx;
+        cov_xy += dx * dy;
+        cov_yy += dy * dy;
+    }
+    let mut direction = if cov_xx + cov_yy > 1.0e-6 {
+        0.5 * (2.0 * cov_xy).atan2(cov_xx - cov_yy)
+    } else {
+        let sample = *fit_samples.last()?;
+        ((sample / width) as f64 - anchor_y).atan2((sample % width) as f64 - anchor_x)
+    };
+    let outward_x = mean_x - anchor_x;
+    let outward_y = mean_y - anchor_y;
+    if direction.cos() * outward_x + direction.sin() * outward_y < 0.0 {
+        direction = wrap_angle(direction + PI);
+    }
+    Some(direction)
+}
+
+fn topology_line_evidence(
+    hard_ridge: &[bool],
+    uncertainty: &[bool],
+    width: usize,
+    height: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> (f64, f64) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as usize;
+    let mut uncertain_count = 0.0;
+    let mut valley_count = 0.0;
+    let mut count = 0.0;
+    for step in 1..steps {
+        let fraction = step as f64 / steps as f64;
+        let x = (x0 + (x1 - x0) * fraction)
+            .round()
+            .clamp(0.0, (width - 1) as f64) as usize;
+        let y = (y0 + (y1 - y0) * fraction)
+            .round()
+            .clamp(0.0, (height - 1) as f64) as usize;
+        let index = y * width + x;
+        if uncertainty[index] {
+            uncertain_count += 1.0;
+        } else if !hard_ridge[index] {
+            valley_count += 1.0;
+        }
+        count += 1.0;
+    }
+    if count == 0.0 {
+        (0.0, 1.0)
+    } else {
+        (uncertain_count / count, valley_count / count)
+    }
+}
+
+fn soft_junction_events_from_relaxed_candidates(
+    relaxed_candidates: &[RidgeTopologyEvent],
+    existing_soft: &[SoftTopologyEvent],
+    hard_candidates: &[RidgeTopologyEvent],
+) -> Vec<SoftTopologyEvent> {
+    relaxed_candidates
+        .iter()
+        .filter(|candidate| candidate.kind == RidgeTopologyKind::Bifurcation)
+        .filter(|candidate| candidate.directions.len() >= 3)
+        .filter(|candidate| {
+            !hard_candidates
+                .iter()
+                .any(|hard| (hard.x - candidate.x).hypot(hard.y - candidate.y) <= 3.0)
+        })
+        .filter(|candidate| {
+            !existing_soft
+                .iter()
+                .any(|soft| (soft.x - candidate.x).hypot(soft.y - candidate.y) <= 3.0)
+        })
+        .map(|candidate| SoftTopologyEvent {
+            kind: SoftTopologyKind::BranchAnomaly,
+            x: candidate.x,
+            y: candidate.y,
+            other_x: None,
+            other_y: None,
+            // Relaxed candidates are plausible anomaly descriptors, not hard
+            // topology. Keep their confidence deliberately below events
+            // supported by hard-skeleton endpoints.
+            confidence: candidate.confidence * 0.35,
+            directions: candidate.directions.clone(),
+            length: 0.0,
+            uncertainty_fraction: 1.0,
+        })
+        .collect()
+}
+
+fn soft_branch_anomaly_events(
+    gabor: &GrayImage,
+    ridge_confidence: &[f64],
+    ridge_orientation: &[f64],
+    ridge_coherence: &[f64],
+    evidence: &RidgeEvidence,
+    existing_soft: &[SoftTopologyEvent],
+    hard_candidates: &[RidgeTopologyEvent],
+) -> Vec<SoftTopologyEvent> {
+    let width = gabor.width();
+    let height = gabor.height();
+    let soft_threshold = evidence.relaxed_ridge_threshold.saturating_add(20);
+    let mut events = Vec::new();
+    for y in 3..height.saturating_sub(3) {
+        for x in 3..width.saturating_sub(3) {
+            let index = y * width + x;
+            if !evidence.relaxed_ridge[index]
+                || ridge_confidence[index] < 0.25
+                || ridge_coherence[index] < 0.05
+            {
+                continue;
+            }
+            if existing_soft
+                .iter()
+                .any(|soft| (soft.x - x as f64).hypot(soft.y - y as f64) <= 3.0)
+                || hard_candidates
+                    .iter()
+                    .any(|hard| (hard.x - x as f64).hypot(hard.y - y as f64) <= 3.0)
+            {
+                continue;
+            }
+            let trunk = ridge_orientation[index];
+            let trunk_forward =
+                soft_ray_dark_support(gabor, x as f64, y as f64, trunk, soft_threshold);
+            let trunk_backward = soft_ray_dark_support(
+                gabor,
+                x as f64,
+                y as f64,
+                wrap_angle(trunk + PI),
+                soft_threshold,
+            );
+            if trunk_forward < 0.55 || trunk_backward < 0.55 {
+                continue;
+            }
+            let mut best_branch = None;
+            for offset in [
+                -75.0_f64.to_radians(),
+                -60.0_f64.to_radians(),
+                -45.0_f64.to_radians(),
+                45.0_f64.to_radians(),
+                60.0_f64.to_radians(),
+                75.0_f64.to_radians(),
+            ] {
+                let branch = wrap_angle(trunk + offset);
+                let support =
+                    soft_ray_dark_support(gabor, x as f64, y as f64, branch, soft_threshold);
+                if support < 0.45 {
+                    continue;
+                }
+                let score = trunk_forward.min(trunk_backward) * support * ridge_confidence[index];
+                if best_branch.is_none_or(|(_, current_score)| score > current_score) {
+                    best_branch = Some((branch, score));
+                }
+            }
+            let Some((branch, score)) = best_branch else {
+                continue;
+            };
+            events.push(SoftTopologyEvent {
+                kind: SoftTopologyKind::BranchAnomaly,
+                x: x as f64,
+                y: y as f64,
+                other_x: None,
+                other_y: None,
+                confidence: score * 0.25,
+                directions: vec![wrap_angle(trunk + PI), trunk, branch],
+                length: 0.0,
+                uncertainty_fraction: 1.0,
+            });
+        }
+    }
+    events.sort_by(|left, right| right.confidence.total_cmp(&left.confidence));
+    suppress_nearby_soft_events(events, 5.0)
+        .into_iter()
+        .take(12)
+        .collect()
+}
+
+fn soft_ray_dark_support(gabor: &GrayImage, x: f64, y: f64, direction: f64, threshold: u8) -> f64 {
+    let mut support = 0.0;
+    let mut total = 0.0;
+    for distance in 2..=8 {
+        let sample_x = (x + direction.cos() * distance as f64).round() as isize;
+        let sample_y = (y + direction.sin() * distance as f64).round() as isize;
+        if sample_x < 0
+            || sample_y < 0
+            || sample_x >= gabor.width() as isize
+            || sample_y >= gabor.height() as isize
+        {
+            continue;
+        }
+        total += 1.0;
+        let pixel = gabor.pixels()[sample_y as usize * gabor.width() + sample_x as usize];
+        if pixel <= threshold {
+            support += 1.0;
+        }
+    }
+    if total == 0.0 { 0.0 } else { support / total }
+}
+
+fn suppress_nearby_soft_events(
+    mut events: Vec<SoftTopologyEvent>,
+    radius: f64,
+) -> Vec<SoftTopologyEvent> {
+    events.sort_by(|left, right| right.confidence.total_cmp(&left.confidence));
+    let mut retained: Vec<SoftTopologyEvent> = Vec::new();
+    for event in events {
+        if retained.iter().any(|other| {
+            other.kind == event.kind && (other.x - event.x).hypot(other.y - event.y) <= radius
+        }) {
+            continue;
+        }
+        retained.push(event);
+    }
+    retained
+}
+
+fn ridge_center_candidates(
+    gabor: &GrayImage,
+    ridge_orientation: &[f64],
+    ridge_coherence: &[f64],
+    hard_ridge: &[bool],
+) -> Vec<bool> {
+    let width = gabor.width();
+    let height = gabor.height();
+    let mut centers = vec![false; width * height];
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let index = y * width + x;
+            if !hard_ridge[index] || ridge_coherence[index] < 0.08 {
+                continue;
+            }
+            let angle = ridge_orientation[index];
+            let center = sample_bilinear(gabor, x as f64, y as f64);
+            let normal_dx = -angle.sin();
+            let normal_dy = angle.cos();
+            let left = sample_bilinear(
+                gabor,
+                x as f64 + normal_dx * 1.5,
+                y as f64 + normal_dy * 1.5,
+            );
+            let right = sample_bilinear(
+                gabor,
+                x as f64 - normal_dx * 1.5,
+                y as f64 - normal_dy * 1.5,
+            );
+            let contrast = 0.5 * (left + right) - center;
+            if center <= left + 3.0 && center <= right + 3.0 && contrast >= 2.0 {
+                centers[index] = true;
+            }
+        }
+    }
+    centers
+}
+
+#[cfg(test)]
+fn trace_ridges(
+    gabor: &GrayImage,
+    ridge_confidence: &[f64],
+    ridge_orientation: &[f64],
+    ridge_coherence: &[f64],
+    hard_ridge: &[bool],
+    ridge_threshold: u8,
+) -> Vec<bool> {
+    let width = gabor.width();
+    let height = gabor.height();
+    let darkness = absolute_ridge_strength(gabor, ridge_threshold);
+    let mut seeds = Vec::new();
+    for y in 2..height - 2 {
+        for x in 2..width - 2 {
+            let index = y * width + x;
+            if !hard_ridge[index] {
+                continue;
+            }
+            let contrast =
+                ridge_center_contrast(gabor, ridge_orientation[index], x as f64, y as f64);
+            let score = darkness[index] + contrast * 2.0 + ridge_coherence[index] * 10.0;
+            if contrast < 3.0 {
+                continue;
+            }
+            if ridge_seed_candidate(gabor, ridge_orientation[index], x, y) {
+                seeds.push((score, x, y));
+            }
+        }
+    }
+    seeds.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+    let mut mask = vec![false; width * height];
+    for (_, x, y) in seeds {
+        let index = y * width + x;
+        if mask_near(&mask, width, height, x, y, 2) {
+            continue;
+        }
+        mask[index] = true;
+        trace_ridge_direction(
+            &mut mask,
+            gabor,
+            ridge_confidence,
+            ridge_orientation,
+            ridge_coherence,
+            hard_ridge,
+            &darkness,
+            x as f64,
+            y as f64,
+            1.0,
+        );
+        trace_ridge_direction(
+            &mut mask,
+            gabor,
+            ridge_confidence,
+            ridge_orientation,
+            ridge_coherence,
+            hard_ridge,
+            &darkness,
+            x as f64,
+            y as f64,
+            -1.0,
+        );
+    }
+    mask
+}
+
+#[cfg(test)]
+fn absolute_ridge_strength(gabor: &GrayImage, ridge_threshold: u8) -> Vec<f64> {
+    let (background_sum, background_count) = gabor
+        .pixels()
+        .iter()
+        .filter(|pixel| **pixel > ridge_threshold)
+        .fold((0_u64, 0_u64), |(sum, count), pixel| {
+            (sum + u64::from(*pixel), count + 1)
+        });
+    let background_level = if background_count == 0 {
+        255.0
+    } else {
+        background_sum as f64 / background_count as f64
+    };
+    gabor
+        .pixels()
+        .iter()
+        .map(|pixel| (background_level - f64::from(*pixel)).max(0.0))
+        .collect()
+}
+
+#[cfg(test)]
+fn ridge_seed_candidate(gabor: &GrayImage, angle: f64, x: usize, y: usize) -> bool {
+    ridge_center_contrast(gabor, angle, x as f64, y as f64) >= 3.0
+}
+
+#[cfg(test)]
+fn ridge_center_contrast(gabor: &GrayImage, angle: f64, x: f64, y: f64) -> f64 {
+    let center = sample_bilinear(gabor, x, y);
+    let normal_dx = -angle.sin();
+    let normal_dy = angle.cos();
+    let left = sample_bilinear(gabor, x + normal_dx * 2.0, y + normal_dy * 2.0);
+    let right = sample_bilinear(gabor, x - normal_dx * 2.0, y - normal_dy * 2.0);
+    (0.5 * (left + right) - center).max(0.0)
+}
+
+#[cfg(test)]
+fn mask_near(
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    radius: usize,
+) -> bool {
+    for sample_y in y.saturating_sub(radius)..=(y + radius).min(height - 1) {
+        for sample_x in x.saturating_sub(radius)..=(x + radius).min(width - 1) {
+            if mask[sample_y * width + sample_x] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+fn nearby_other_mask_pixel(
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    ignored_x: usize,
+    ignored_y: usize,
+) -> Option<(usize, usize)> {
+    for sample_y in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+        for sample_x in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+            if sample_x == ignored_x && sample_y == ignored_y {
+                continue;
+            }
+            if mask[sample_y * width + sample_x] {
+                return Some((sample_x, sample_y));
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+fn trace_ridge_direction(
+    mask: &mut [bool],
+    gabor: &GrayImage,
+    ridge_confidence: &[f64],
+    ridge_orientation: &[f64],
+    ridge_coherence: &[f64],
+    hard_ridge: &[bool],
+    darkness: &[f64],
+    start_x: f64,
+    start_y: f64,
+    sign: f64,
+) {
+    const STEP: f64 = 1.0;
+    const MAX_STEPS: usize = 48;
+    let width = gabor.width();
+    let height = gabor.height();
+    let mut current_x = start_x;
+    let mut current_y = start_y;
+    let mut current_angle = ridge_orientation[start_y as usize * width + start_x as usize];
+    for _ in 0..MAX_STEPS {
+        let predicted_x = current_x + current_angle.cos() * STEP * sign;
+        let predicted_y = current_y + current_angle.sin() * STEP * sign;
+        if predicted_x < 0.0
+            || predicted_y < 0.0
+            || predicted_x > (width - 1) as f64
+            || predicted_y > (height - 1) as f64
+        {
+            break;
+        }
+        let normal_dx = -current_angle.sin();
+        let normal_dy = current_angle.cos();
+        let mut best = None;
+        for offset in [-1.0_f64, -0.5, 0.0, 0.5, 1.0] {
+            let candidate_x = predicted_x + normal_dx * offset;
+            let candidate_y = predicted_y + normal_dy * offset;
+            let candidate_ix = candidate_x.round().clamp(0.0, (width - 1) as f64) as usize;
+            let candidate_iy = candidate_y.round().clamp(0.0, (height - 1) as f64) as usize;
+            let current_ix = current_x.round().clamp(0.0, (width - 1) as f64) as usize;
+            let current_iy = current_y.round().clamp(0.0, (height - 1) as f64) as usize;
+            if candidate_ix == current_ix && candidate_iy == current_iy {
+                continue;
+            }
+            let index = candidate_iy * width + candidate_ix;
+            let confidence = ridge_confidence[index];
+            let coherence = ridge_coherence[index];
+            let candidate_angle = align_axial_angle(ridge_orientation[index], current_angle);
+            let angle_error = axial_angle_delta(candidate_angle, current_angle);
+            let contrast = ridge_center_contrast(gabor, candidate_angle, candidate_x, candidate_y);
+            let score = darkness[index] + contrast * 2.0 + confidence * 4.0 + coherence * 10.0
+                - angle_error * 30.0;
+            if best.is_none_or(|(_, _, _, _, current_score, _)| score > current_score) {
+                best = Some((
+                    candidate_x,
+                    candidate_y,
+                    candidate_angle,
+                    index,
+                    score,
+                    contrast,
+                ));
+            }
+        }
+        let Some((candidate_x, candidate_y, candidate_angle, candidate_index, score, contrast)) =
+            best
+        else {
+            break;
+        };
+        let strong = hard_ridge[candidate_index]
+            && contrast >= 2.0
+            && score >= 10.0
+            && ridge_coherence[candidate_index] >= 0.03;
+        if !strong {
+            break;
+        }
+        let current_ix = current_x.round().clamp(0.0, (width - 1) as f64) as usize;
+        let current_iy = current_y.round().clamp(0.0, (height - 1) as f64) as usize;
+        if let Some((existing_x, existing_y)) = nearby_other_mask_pixel(
+            mask,
+            width,
+            height,
+            candidate_index % width,
+            candidate_index / width,
+            current_ix,
+            current_iy,
+        ) {
+            let approach = (existing_y as f64 - current_y).atan2(existing_x as f64 - current_x);
+            let existing_index = existing_y * width + existing_x;
+            let tangent_error = axial_angle_delta(approach, current_angle);
+            let orientation_error =
+                axial_angle_delta(ridge_orientation[existing_index], current_angle);
+            if tangent_error <= 30.0_f64.to_radians() && orientation_error <= 25.0_f64.to_radians()
+            {
+                fill_binary_line(
+                    mask,
+                    width,
+                    height,
+                    current_x,
+                    current_y,
+                    existing_x as f64,
+                    existing_y as f64,
+                );
+            }
+            break;
+        }
+        fill_binary_line(
+            mask,
+            width,
+            height,
+            current_x,
+            current_y,
+            candidate_x,
+            candidate_y,
+        );
+        current_x = candidate_x;
+        current_y = candidate_y;
+        current_angle = candidate_angle;
+    }
+}
+
+#[cfg(test)]
+fn align_axial_angle(mut angle: f64, reference: f64) -> f64 {
+    while angle - reference > PI / 2.0 {
+        angle -= PI;
+    }
+    while reference - angle > PI / 2.0 {
+        angle += PI;
+    }
+    angle
+}
+
+#[cfg(test)]
+fn bridge_ridge_gaps(binary: &mut [bool], ridge_confidence: &[f64], width: usize, height: usize) {
+    const MIN_GAP_DISTANCE: f64 = 2.0;
+    const MAX_GAP_DISTANCE: f64 = 7.0;
+    const MAX_DIRECTION_ERROR: f64 = PI / 4.0;
+    const MIN_LINE_CONFIDENCE: f64 = 0.15;
+    let skeleton = skeletonize_binary(binary, width, height);
+    let mut endings = Vec::new();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let index = y * width + x;
+            if !skeleton[index] || ridge_confidence[index] < 0.2 {
+                continue;
+            }
+            let neighbors = neighbor_ring_at(&skeleton, width, x, y);
+            if binary_transition_count(&neighbors) != 1 {
+                continue;
+            }
+            let Some(direction) = topology_branch_directions(&neighbors).first().copied() else {
+                continue;
+            };
+            endings.push((x, y, direction));
+        }
+    }
+    let mut bridges = Vec::new();
+    let mut used = vec![false; endings.len()];
+    for first in 0..endings.len() {
+        if used[first] {
+            continue;
+        }
+        let (ax, ay, adir) = endings[first];
+        let opposite = wrap_angle(adir + PI);
+        let mut best: Option<(usize, f64)> = None;
+        for second in first + 1..endings.len() {
+            if used[second] {
+                continue;
+            }
+            let (bx, by, bdir) = endings[second];
+            let dx = bx as f64 - ax as f64;
+            let dy = by as f64 - ay as f64;
+            let distance = dx.hypot(dy);
+            if !(MIN_GAP_DISTANCE..=MAX_GAP_DISTANCE).contains(&distance) {
+                continue;
+            }
+            let direction_ab = dy.atan2(dx);
+            let first_error = directional_angle_error(opposite, direction_ab);
+            let second_error =
+                directional_angle_error(wrap_angle(bdir + PI), wrap_angle(direction_ab + PI));
+            if first_error > MAX_DIRECTION_ERROR || second_error > MAX_DIRECTION_ERROR {
+                continue;
+            }
+            let line_confidence = topology_line_confidence(
+                ridge_confidence,
+                width,
+                height,
+                ax as f64,
+                ay as f64,
+                bx as f64,
+                by as f64,
+            );
+            if line_confidence < MIN_LINE_CONFIDENCE {
+                continue;
+            }
+            let score = first_error + second_error - line_confidence;
+            if best.is_none_or(|(_, current)| score < current) {
+                best = Some((second, score));
+            }
+        }
+        if let Some((second, _)) = best {
+            used[first] = true;
+            used[second] = true;
+            bridges.push((first, second));
+        }
+    }
+    for (first, second) in bridges {
+        let (ax, ay, _) = endings[first];
+        let (bx, by, _) = endings[second];
+        fill_binary_line(
+            binary, width, height, ax as f64, ay as f64, bx as f64, by as f64,
+        );
+    }
+}
+
+#[cfg(test)]
+fn topology_line_confidence(
+    confidence: &[f64],
+    width: usize,
+    height: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> f64 {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize;
+    if steps == 0 {
+        return 0.0;
+    }
+    (0..=steps)
+        .map(|step| {
+            let fraction = step as f64 / steps as f64;
+            let x = (x0 + (x1 - x0) * fraction).round() as usize;
+            let y = (y0 + (y1 - y0) * fraction).round() as usize;
+            confidence[y.min(height - 1) * width + x.min(width - 1)]
+        })
+        .fold(1.0, f64::min)
+}
+
+#[cfg(test)]
+fn fill_binary_line(
+    binary: &mut [bool],
+    width: usize,
+    height: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize;
+    for step in 0..=steps.max(1) {
+        let fraction = step as f64 / steps.max(1) as f64;
+        let x = (x0 + (x1 - x0) * fraction).round() as isize;
+        let y = (y0 + (y1 - y0) * fraction).round() as isize;
+        if x < 0 || y < 0 || x >= width as isize || y >= height as isize {
+            continue;
+        }
+        binary[y as usize * width + x as usize] = true;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SkeletonBranch {
+    direction: f64,
+    length: f64,
+    reaches_edge: bool,
+}
+
+fn topology_bifurcation_events(
+    skeleton: &[bool],
+    ridge_confidence: &[f64],
+    width: usize,
+    height: usize,
+    allow_edge_branches: bool,
+) -> Vec<RidgeTopologyEvent> {
+    const MIN_EVENT_CONFIDENCE: f64 = 0.15;
+    const MIN_BOUNDARY_DISTANCE: f64 = 2.0;
+    const MIN_BRANCH_LENGTH: f64 = 3.0;
+    let degrees = skeleton_degrees(skeleton, width, height);
+    let mut visited = vec![false; skeleton.len()];
+    let mut events = Vec::new();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let index = y * width + x;
+            if visited[index] || !is_bifurcation_seed(skeleton, &degrees, width, height, x, y) {
+                continue;
+            }
+            let cluster =
+                collect_junction_cluster(skeleton, &degrees, &mut visited, width, height, index);
+            let Some(anchor) = best_cluster_anchor(&cluster, ridge_confidence, width) else {
+                continue;
+            };
+            if ridge_confidence[anchor] < MIN_EVENT_CONFIDENCE {
+                continue;
+            }
+            let boundary_distance = topology_boundary_distance(
+                ridge_confidence,
+                width,
+                height,
+                anchor % width,
+                anchor / width,
+                10,
+            );
+            if boundary_distance < MIN_BOUNDARY_DISTANCE {
+                continue;
+            }
+            let mut branches = trace_cluster_branches(skeleton, width, height, &cluster, anchor);
+            deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
+            let sustained_branches = branches
+                .iter()
+                .copied()
+                .filter(|branch| {
+                    branch.length >= MIN_BRANCH_LENGTH
+                        || (allow_edge_branches && branch.reaches_edge)
+                })
+                .collect::<Vec<_>>();
+            let Some(branch_directions) = topology_bifurcation_signature(&sustained_branches)
+            else {
+                continue;
+            };
+            events.push(RidgeTopologyEvent {
+                kind: RidgeTopologyKind::Bifurcation,
+                x: (anchor % width) as f64,
+                y: (anchor / width) as f64,
+                other_x: None,
+                other_y: None,
+                confidence: ridge_confidence[anchor],
+                boundary_distance,
+                directions: branch_directions,
+                gap_length: None,
+            });
+        }
+    }
+    events
+}
+
+fn topology_bifurcation_signature(branches: &[SkeletonBranch]) -> Option<Vec<f64>> {
+    if branches.len() < 3 {
+        return None;
+    }
+    // A fingerprint bifurcation is commonly asymmetric: one child continues
+    // the trunk while the other peels away. Requiring both children to turn
+    // substantially rejects precisely that common shape.
+    const MIN_DIVERGING_DEFLECTION: f64 = 12.0_f64.to_radians();
+    const MAX_CHILD_DEFLECTION: f64 = 110.0_f64.to_radians();
+    const MIN_SPLIT_ANGLE: f64 = 12.0_f64.to_radians();
+    const MAX_SPLIT_ANGLE: f64 = 140.0_f64.to_radians();
+    let mut best = None;
+    let mut best_score = f64::INFINITY;
+    for trunk in 0..branches.len() {
+        for first_child in 0..branches.len() {
+            if first_child == trunk {
+                continue;
+            }
+            for second_child in first_child + 1..branches.len() {
+                if second_child == trunk {
+                    continue;
+                }
+                let opposite = wrap_angle(branches[trunk].direction + PI);
+                let first_deflection =
+                    directional_angle_error(opposite, branches[first_child].direction);
+                let second_deflection =
+                    directional_angle_error(opposite, branches[second_child].direction);
+                let split = directional_angle_error(
+                    branches[first_child].direction,
+                    branches[second_child].direction,
+                );
+                if first_deflection.max(second_deflection) < MIN_DIVERGING_DEFLECTION
+                    || first_deflection > MAX_CHILD_DEFLECTION
+                    || second_deflection > MAX_CHILD_DEFLECTION
+                    || !(MIN_SPLIT_ANGLE..=MAX_SPLIT_ANGLE).contains(&split)
+                {
+                    continue;
+                }
+                // Prefer a clear trunk continuation plus a sustained diverging
+                // child, without requiring the split to be symmetric.
+                let score = first_deflection.min(second_deflection)
+                    + 0.25 * first_deflection.max(second_deflection);
+                if score < best_score {
+                    best_score = score;
+                    best = Some(vec![
+                        branches[trunk].direction,
+                        branches[first_child].direction,
+                        branches[second_child].direction,
+                    ]);
+                }
+            }
+        }
+    }
+    best
+}
+
+fn deduplicate_branch_directions(branches: &mut Vec<SkeletonBranch>, tolerance: f64) {
+    let mut unique: Vec<SkeletonBranch> = Vec::new();
+    for branch in branches.drain(..) {
+        if let Some(existing) = unique.iter_mut().find(|existing| {
+            directional_angle_error(existing.direction, branch.direction) <= tolerance
+        }) {
+            if branch.length > existing.length {
+                *existing = branch;
+            }
+        } else {
+            unique.push(branch);
+        }
+    }
+    *branches = unique;
+}
+
+fn is_bifurcation_seed(
+    skeleton: &[bool],
+    degrees: &[usize],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+) -> bool {
+    let index = y * width + x;
+    if !skeleton[index] {
+        return false;
+    }
+    if degrees[index] >= 3 {
+        return true;
+    }
+    if degrees[index] != 2 {
+        return false;
+    }
+    neighbor_indexes(width, height, x, y)
+        .into_iter()
+        .any(|neighbor| skeleton[neighbor] && degrees[neighbor] >= 3)
+}
+
+fn collect_junction_cluster(
+    skeleton: &[bool],
+    degrees: &[usize],
+    visited: &mut [bool],
+    width: usize,
+    height: usize,
+    seed: usize,
+) -> Vec<usize> {
+    let mut queue = VecDeque::from([seed]);
+    let mut cluster = Vec::new();
+    visited[seed] = true;
+    while let Some(index) = queue.pop_front() {
+        cluster.push(index);
+        let x = index % width;
+        let y = index / width;
+        for neighbor in neighbor_indexes(width, height, x, y) {
+            if visited[neighbor] || !skeleton[neighbor] {
+                continue;
+            }
+            if degrees[neighbor] < 2 {
+                continue;
+            }
+            if degrees[neighbor] >= 3
+                || (degrees[neighbor] == 2
+                    && neighbor_indexes(width, height, neighbor % width, neighbor / width)
+                        .into_iter()
+                        .any(|adjacent| skeleton[adjacent] && degrees[adjacent] >= 3))
+            {
+                visited[neighbor] = true;
+                queue.push_back(neighbor);
+            }
+        }
+    }
+    cluster
+}
+
+fn best_cluster_anchor(cluster: &[usize], ridge_confidence: &[f64], width: usize) -> Option<usize> {
+    let center_x = cluster
+        .iter()
+        .map(|index| (index % width) as f64)
+        .sum::<f64>()
+        / cluster.len() as f64;
+    let center_y = cluster
+        .iter()
+        .map(|index| (index / width) as f64)
+        .sum::<f64>()
+        / cluster.len() as f64;
+    cluster.iter().copied().max_by(|left, right| {
+        ridge_confidence[*left]
+            .total_cmp(&ridge_confidence[*right])
+            .then_with(|| {
+                let left_dx = (*left % width) as f64 - center_x;
+                let left_dy = (*left / width) as f64 - center_y;
+                let right_dx = (*right % width) as f64 - center_x;
+                let right_dy = (*right / width) as f64 - center_y;
+                right_dx.hypot(right_dy).total_cmp(&left_dx.hypot(left_dy))
+            })
+    })
+}
+
+fn trace_cluster_branches(
+    skeleton: &[bool],
+    width: usize,
+    height: usize,
+    cluster: &[usize],
+    anchor: usize,
+) -> Vec<SkeletonBranch> {
+    let mut in_cluster = vec![false; skeleton.len()];
+    for index in cluster {
+        in_cluster[*index] = true;
+    }
+    let mut seen_starts = vec![false; skeleton.len()];
+    let mut branches = Vec::new();
+    for index in cluster {
+        let x = index % width;
+        let y = index / width;
+        for neighbor in neighbor_indexes(width, height, x, y) {
+            if !skeleton[neighbor] || in_cluster[neighbor] || seen_starts[neighbor] {
+                continue;
+            }
+            seen_starts[neighbor] = true;
+            if let Some(branch) = trace_branch_from_cluster(
+                skeleton,
+                width,
+                height,
+                &in_cluster,
+                anchor,
+                *index,
+                neighbor,
+            ) {
+                branches.push(branch);
+            }
+        }
+    }
+    branches.sort_by(|left, right| right.length.total_cmp(&left.length));
+    branches
+}
+
+fn trace_branch_from_cluster(
+    skeleton: &[bool],
+    width: usize,
+    height: usize,
+    in_cluster: &[bool],
+    anchor: usize,
+    cluster_index: usize,
+    start: usize,
+) -> Option<SkeletonBranch> {
+    let anchor_x = (anchor % width) as f64;
+    let anchor_y = (anchor / width) as f64;
+    let mut previous = cluster_index;
+    let mut current = start;
+    let mut length = pixel_step_length(cluster_index, start, width);
+    let mut samples = vec![start];
+    let mut guard = 0;
+    while guard < 64 {
+        guard += 1;
+        let x = current % width;
+        let y = current / width;
+        let next_candidates: Vec<_> = neighbor_indexes(width, height, x, y)
+            .into_iter()
+            .filter(|neighbor| {
+                skeleton[*neighbor]
+                    && *neighbor != previous
+                    && !in_cluster[*neighbor]
+                    && !samples.contains(neighbor)
+            })
+            .collect();
+        if next_candidates.is_empty() {
+            break;
+        }
+        let incoming_x = (current % width) as f64 - (previous % width) as f64;
+        let incoming_y = (current / width) as f64 - (previous / width) as f64;
+        let next = next_candidates.into_iter().max_by(|left, right| {
+            let continuation = |candidate: usize| {
+                let dx = (candidate % width) as f64 - (current % width) as f64;
+                let dy = (candidate / width) as f64 - (current / width) as f64;
+                (incoming_x * dx + incoming_y * dy) / (incoming_x.hypot(incoming_y) * dx.hypot(dy))
+            };
+            continuation(*left).total_cmp(&continuation(*right))
+        })?;
+        let next_dx = (next % width) as f64 - (current % width) as f64;
+        let next_dy = (next / width) as f64 - (current / width) as f64;
+        let continuation = (incoming_x * next_dx + incoming_y * next_dy)
+            / (incoming_x.hypot(incoming_y) * next_dx.hypot(next_dy));
+        if continuation < 75.0_f64.to_radians().cos() {
+            break;
+        }
+        previous = current;
+        current = next;
+        length += pixel_step_length(previous, current, width);
+        samples.push(current);
+    }
+    // Estimate course beyond the noisy pixels immediately surrounding a
+    // thinned junction. Eight pixels is long enough to reveal a genuine split
+    // in these 64x80 sensor frames while remaining local to the event.
+    let sample = samples[samples.len().min(9).saturating_sub(1)];
+    let direction = ((sample / width) as f64 - anchor_y).atan2((sample % width) as f64 - anchor_x);
+    let current_x = current % width;
+    let current_y = current / width;
+    let reaches_edge =
+        current_x <= 1 || current_y <= 1 || current_x + 2 >= width || current_y + 2 >= height;
+    Some(SkeletonBranch {
+        direction,
+        length,
+        reaches_edge,
+    })
+}
+
+fn skeleton_degrees(skeleton: &[bool], width: usize, height: usize) -> Vec<usize> {
+    let mut degrees = vec![0; skeleton.len()];
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let index = y * width + x;
+            if !skeleton[index] {
+                continue;
+            }
+            degrees[index] = neighbor_indexes(width, height, x, y)
+                .into_iter()
+                .filter(|neighbor| skeleton[*neighbor])
+                .count();
+        }
+    }
+    degrees
+}
+
+fn neighbor_indexes(width: usize, height: usize, x: usize, y: usize) -> Vec<usize> {
+    let mut neighbors = Vec::with_capacity(8);
+    for dy in -1_isize..=1 {
+        for dx in -1_isize..=1 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let Some(sample_x) = x.checked_add_signed(dx) else {
+                continue;
+            };
+            let Some(sample_y) = y.checked_add_signed(dy) else {
+                continue;
+            };
+            if sample_x >= width || sample_y >= height {
+                continue;
+            }
+            neighbors.push(sample_y * width + sample_x);
+        }
+    }
+    neighbors
+}
+
+fn pixel_step_length(first: usize, second: usize, width: usize) -> f64 {
+    let first_x = (first % width) as f64;
+    let first_y = (first / width) as f64;
+    let second_x = (second % width) as f64;
+    let second_y = (second / width) as f64;
+    (second_x - first_x).hypot(second_y - first_y)
+}
+
+#[cfg(test)]
+fn topology_branch_directions(neighbors: &[bool; 8]) -> Vec<f64> {
+    const OFFSETS: [(isize, isize); 8] = [
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+    ];
+    (0..8)
+        .filter(|index| neighbors[*index] && !neighbors[(*index + 7) % 8])
+        .map(|index| {
+            let (dx, dy) = OFFSETS[index];
+            (dy as f64).atan2(dx as f64)
+        })
+        .collect()
+}
+
+fn topology_boundary_distance(
+    confidence: &[f64],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    max_radius: usize,
+) -> f64 {
+    let mut best = (x.min(width - 1 - x).min(y).min(height - 1 - y) + 1) as f64;
+    for sample_y in y.saturating_sub(max_radius)..=(y + max_radius).min(height - 1) {
+        for sample_x in x.saturating_sub(max_radius)..=(x + max_radius).min(width - 1) {
+            if confidence[sample_y * width + sample_x] >= 0.25 {
+                continue;
+            }
+            best = best.min(
+                ((sample_x as f64 - x as f64).powi(2) + (sample_y as f64 - y as f64).powi(2))
+                    .sqrt(),
+            );
+        }
+    }
+    best.min(max_radius as f64 + 1.0)
+}
+
+fn suppress_nearby_topology_events(
+    mut events: Vec<RidgeTopologyEvent>,
+    radius: f64,
+) -> Vec<RidgeTopologyEvent> {
+    events.sort_by(|left, right| {
+        right
+            .boundary_distance
+            .total_cmp(&left.boundary_distance)
+            .then_with(|| right.confidence.total_cmp(&left.confidence))
+    });
+    let mut retained: Vec<RidgeTopologyEvent> = Vec::new();
+    for event in events {
+        if retained.iter().any(|other| {
+            other.kind == event.kind && (other.x - event.x).hypot(other.y - event.y) <= radius
+        }) {
+            continue;
+        }
+        retained.push(event);
+    }
+    retained
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    angle.rem_euclid(2.0 * PI)
+}
+
+fn directional_angle_error(first: f64, second: f64) -> f64 {
+    let delta = (wrap_angle(first) - wrap_angle(second)).abs();
+    delta.min(2.0 * PI - delta)
+}
+
 fn band_centers_of_darkness(normalized: &[f64]) -> Vec<f64> {
     (0..5)
         .map(|band| {
@@ -938,6 +2919,70 @@ fn skeletonize_patch(binary: &[bool]) -> Vec<bool> {
         }
     }
     skeleton
+}
+
+fn skeletonize_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
+    let mut skeleton = binary.to_vec();
+    loop {
+        let removed_step1 = thinning_pass_binary(&mut skeleton, width, height, true);
+        let removed_step2 = thinning_pass_binary(&mut skeleton, width, height, false);
+        if removed_step1 + removed_step2 == 0 {
+            break;
+        }
+    }
+    skeleton
+}
+
+fn thinning_pass_binary(
+    skeleton: &mut [bool],
+    width: usize,
+    height: usize,
+    first_subiteration: bool,
+) -> usize {
+    let mut to_remove = Vec::new();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let index = y * width + x;
+            if !skeleton[index] {
+                continue;
+            }
+            let neighbors = neighbor_ring_at(skeleton, width, x, y);
+            let neighbor_count = neighbors.iter().filter(|value| **value).count();
+            if !(2..=6).contains(&neighbor_count) || binary_transition_count(&neighbors) != 1 {
+                continue;
+            }
+            let north = neighbors[0];
+            let east = neighbors[2];
+            let south = neighbors[4];
+            let west = neighbors[6];
+            let removable = if first_subiteration {
+                !(north && east && south) && !(east && south && west)
+            } else {
+                !(north && east && west) && !(north && south && west)
+            };
+            if removable {
+                to_remove.push(index);
+            }
+        }
+    }
+    let removed = to_remove.len();
+    for index in to_remove {
+        skeleton[index] = false;
+    }
+    removed
+}
+
+fn neighbor_ring_at(binary: &[bool], width: usize, x: usize, y: usize) -> [bool; 8] {
+    [
+        binary[(y - 1) * width + x],
+        binary[(y - 1) * width + x + 1],
+        binary[y * width + x + 1],
+        binary[(y + 1) * width + x + 1],
+        binary[(y + 1) * width + x],
+        binary[(y + 1) * width + x - 1],
+        binary[y * width + x - 1],
+        binary[(y - 1) * width + x - 1],
+    ]
 }
 
 fn thinning_pass(skeleton: &mut [bool], first_subiteration: bool) -> usize {
@@ -1338,5 +3383,273 @@ mod tests {
         assert!((bifurcation_total - 1.0).abs() < 1.0e-9);
         assert!(endings.iter().filter(|value| **value > 0.0).count() >= 3);
         assert_eq!(bifurcations.iter().filter(|value| **value > 0.0).count(), 1);
+    }
+
+    #[test]
+    fn skeleton_course_branches_fit_sustained_course_past_local_kink() {
+        let width = 32;
+        let height = 32;
+        let mut skeleton = vec![false; width * height];
+        let anchor_x = 12;
+        let anchor_y = 12;
+        skeleton[anchor_y * width + anchor_x] = true;
+
+        // This branch starts vertically, then quickly settles into a
+        // rightward ridge course. Short local bearings report "down"; the
+        // fitted course should report the sustained horizontal direction.
+        for (x, y) in [
+            (12, 13),
+            (12, 14),
+            (13, 15),
+            (14, 15),
+            (15, 15),
+            (16, 15),
+            (17, 15),
+            (18, 15),
+            (19, 15),
+            (20, 15),
+        ] {
+            skeleton[y * width + x] = true;
+        }
+        for x in 5..=11 {
+            skeleton[anchor_y * width + x] = true;
+        }
+
+        let branches = skeleton_course_branches(&skeleton, width, height, anchor_x, anchor_y, 18);
+        let fitted = branches
+            .iter()
+            .find(|branch| directional_angle_error(branch.direction, 0.0) < PI / 4.0)
+            .expect("rightward fitted branch");
+
+        assert!(fitted.length >= 8.0);
+        assert!(directional_angle_error(fitted.direction, 0.0) < 15.0_f64.to_radians());
+    }
+
+    #[test]
+    fn full_frame_topology_does_not_invent_hard_gap_connections() {
+        let width = 33;
+        let height = 33;
+        let mut pixels = vec![220; width * height];
+        for x in 5..=13 {
+            pixels[24 * width + x] = 20;
+        }
+        for x in 19..=27 {
+            pixels[24 * width + x] = 20;
+        }
+        for y in 7..=17 {
+            pixels[y * width + 16] = 20;
+        }
+        for offset in 0..=8 {
+            pixels[(17 + offset) * width + 16 - offset] = 20;
+            pixels[(17 + offset) * width + 16 + offset] = 20;
+        }
+        let image = GrayImage::new(crate::ImageDimensions { width, height }, pixels).unwrap();
+        let events = extract_ridge_topology(&image, &vec![1.0; width * height]).topology;
+
+        assert!(
+            events
+                .iter()
+                .all(|event| event.kind != RidgeTopologyKind::Gap)
+        );
+        assert!(events.iter().any(|event| {
+            event.kind == RidgeTopologyKind::Ending
+                && event.y == 24.0
+                && (event.x - 13.0).abs() <= 1.0
+        }));
+        assert!(events.iter().any(|event| {
+            event.kind == RidgeTopologyKind::Ending
+                && event.y == 24.0
+                && (event.x - 19.0).abs() <= 1.0
+        }));
+    }
+
+    #[test]
+    fn full_frame_topology_rejects_low_confidence_boundary_events() {
+        let width = 25;
+        let height = 25;
+        let mut pixels = vec![220; width * height];
+        for x in 2..=12 {
+            pixels[12 * width + x] = 20;
+        }
+        for y in 8..=16 {
+            pixels[y * width + 2] = 20;
+        }
+        let mut confidence = vec![1.0; width * height];
+        for y in 0..height {
+            for x in 0..=4 {
+                confidence[y * width + x] = 0.0;
+            }
+        }
+        let image = GrayImage::new(crate::ImageDimensions { width, height }, pixels).unwrap();
+        let events = extract_ridge_topology(&image, &confidence).topology;
+
+        assert!(events.iter().all(|event| event.x > 4.0));
+    }
+
+    #[test]
+    fn bifurcation_signature_accepts_symmetric_and_asymmetric_splits() {
+        let y_shape = [
+            SkeletonBranch {
+                direction: -90.0_f64.to_radians(),
+                length: 8.0,
+                reaches_edge: false,
+            },
+            SkeletonBranch {
+                direction: 135.0_f64.to_radians(),
+                length: 6.0,
+                reaches_edge: false,
+            },
+            SkeletonBranch {
+                direction: 45.0_f64.to_radians(),
+                length: 6.0,
+                reaches_edge: false,
+            },
+        ];
+        let asymmetric_split = [
+            SkeletonBranch {
+                direction: 180.0_f64.to_radians(),
+                length: 8.0,
+                reaches_edge: false,
+            },
+            SkeletonBranch {
+                direction: 0.0_f64.to_radians(),
+                length: 8.0,
+                reaches_edge: false,
+            },
+            SkeletonBranch {
+                direction: -45.0_f64.to_radians(),
+                length: 6.0,
+                reaches_edge: false,
+            },
+        ];
+
+        assert!(topology_bifurcation_signature(&y_shape).is_some());
+        assert!(topology_bifurcation_signature(&asymmetric_split).is_some());
+    }
+
+    #[test]
+    fn ridge_bridging_connects_short_aligned_gap() {
+        let width = 21;
+        let height = 21;
+        let mut binary = vec![false; width * height];
+        for x in 4..=8 {
+            binary[10 * width + x] = true;
+        }
+        for x in 12..=16 {
+            binary[10 * width + x] = true;
+        }
+        let confidence = vec![1.0; width * height];
+        bridge_ridge_gaps(&mut binary, &confidence, width, height);
+
+        assert!(binary[10 * width + 10]);
+    }
+
+    #[test]
+    fn ridge_tracer_preserves_short_faint_gap_as_uncertain() {
+        let width = 25;
+        let height = 25;
+        let mut pixels = vec![180; width * height];
+        for x in 4..=20 {
+            pixels[12 * width + x] = if (10..=14).contains(&x) { 120 } else { 70 };
+        }
+        let image = GrayImage::new(crate::ImageDimensions { width, height }, pixels).unwrap();
+        let orientation = vec![0.0; width * height];
+        let coherence = vec![1.0; width * height];
+        let confidence = vec![1.0; width * height];
+        let evidence = gabor_ridge_evidence(&image, Some(&coherence));
+        let trace = trace_ridges(
+            &image,
+            &confidence,
+            &orientation,
+            &coherence,
+            &evidence.hard_ridge,
+            evidence.hard_ridge_threshold,
+        );
+
+        assert!(!trace[12 * width + 12]);
+        assert!(trace[12 * width + 16]);
+    }
+
+    #[test]
+    fn relaxed_bifurcation_candidate_becomes_branch_anomaly() {
+        let candidate = RidgeTopologyEvent {
+            kind: RidgeTopologyKind::Bifurcation,
+            x: 10.0,
+            y: 12.0,
+            other_x: None,
+            other_y: None,
+            confidence: 0.8,
+            boundary_distance: 8.0,
+            directions: vec![PI, 0.0, -45.0_f64.to_radians()],
+            gap_length: None,
+        };
+
+        let soft = soft_junction_events_from_relaxed_candidates(&[candidate.clone()], &[], &[]);
+
+        assert_eq!(soft.len(), 1);
+        assert_eq!(soft[0].kind, SoftTopologyKind::BranchAnomaly);
+        assert_eq!(soft[0].directions.len(), 3);
+        assert!(soft[0].confidence < candidate.confidence);
+
+        let suppressed =
+            soft_junction_events_from_relaxed_candidates(&[candidate.clone()], &[], &[candidate]);
+        assert!(suppressed.is_empty());
+    }
+
+    #[test]
+    fn soft_continuation_requires_uncertainty_instead_of_a_clear_valley() {
+        let width = 17;
+        let height = 17;
+        let endpoints = vec![
+            RidgeTopologyEndpoint {
+                x: 4.0,
+                y: 8.0,
+                outward_direction: 0.0,
+                confidence: 1.0,
+                class: RidgeEndpointClass::UncertaintyTruncated,
+            },
+            RidgeTopologyEndpoint {
+                x: 12.0,
+                y: 8.0,
+                outward_direction: PI,
+                confidence: 1.0,
+                class: RidgeEndpointClass::UncertaintyTruncated,
+            },
+        ];
+        let skeleton = vec![false; width * height];
+        let hard_ridge = vec![false; width * height];
+        let mut uncertainty = vec![false; width * height];
+        for x in 5..12 {
+            uncertainty[8 * width + x] = true;
+        }
+
+        let supported = extract_soft_topology_events(
+            &endpoints,
+            &skeleton,
+            &hard_ridge,
+            &uncertainty,
+            width,
+            height,
+        );
+        assert!(
+            supported
+                .iter()
+                .any(|event| event.kind == SoftTopologyKind::Continuation)
+        );
+
+        let clear_valley = vec![false; width * height];
+        let rejected = extract_soft_topology_events(
+            &endpoints,
+            &skeleton,
+            &hard_ridge,
+            &clear_valley,
+            width,
+            height,
+        );
+        assert!(
+            rejected
+                .iter()
+                .all(|event| event.kind != SoftTopologyKind::Continuation)
+        );
     }
 }

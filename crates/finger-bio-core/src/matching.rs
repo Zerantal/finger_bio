@@ -96,12 +96,26 @@ pub struct FeatureMatch {
 pub struct RansacResult {
     pub transform: SimilarityTransform,
     pub inliers: Vec<FeatureMatch>,
+    pub hypotheses: Vec<RansacHypothesis>,
     pub distinct_hypotheses: usize,
     pub second_best_inliers: usize,
     pub inlier_margin: usize,
     pub hypothesis_score_margin: f64,
     pub orientation_rms_degrees: f64,
     pub pair_distance_rms: f64,
+}
+
+/// One distinct transform hypothesis retained for diagnostics.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RansacHypothesis {
+    pub transform: SimilarityTransform,
+    pub inliers: Vec<FeatureMatch>,
+    pub average_distance: f64,
+    pub residual_rms: f64,
+    pub orientation_rms_degrees: f64,
+    pub pair_distance_rms: f64,
+    pub quality: f64,
+    pub order: usize,
 }
 
 /// Neighborhood support around RANSAC inliers.
@@ -214,6 +228,7 @@ pub fn ransac_similarity(
         return RansacResult {
             transform: SimilarityTransform::IDENTITY,
             inliers: Vec::new(),
+            hypotheses: Vec::new(),
             distinct_hypotheses: 0,
             second_best_inliers: 0,
             inlier_margin: 0,
@@ -291,6 +306,7 @@ pub fn ransac_similarity(
         return RansacResult {
             transform: SimilarityTransform::IDENTITY,
             inliers: Vec::new(),
+            hypotheses: Vec::new(),
             distinct_hypotheses: 0,
             second_best_inliers: 0,
             inlier_margin: 0,
@@ -300,6 +316,19 @@ pub fn ransac_similarity(
         };
     };
     let runner_up = distinct.get(1);
+    let hypotheses = distinct
+        .iter()
+        .map(|candidate| RansacHypothesis {
+            transform: candidate.transform,
+            inliers: candidate.inliers.clone(),
+            average_distance: candidate.average_distance,
+            residual_rms: candidate.residual_rms,
+            orientation_rms_degrees: candidate.orientation_rms.to_degrees(),
+            pair_distance_rms: candidate.pair_distance_rms,
+            quality: candidate.quality,
+            order: candidate.order,
+        })
+        .collect();
     let refined = refine_rigid_transform(first, second, &best.inliers)
         .map(|transform| {
             evaluate_hypothesis(first, second, matches, transform, max_error, best.order)
@@ -313,6 +342,7 @@ pub fn ransac_similarity(
     RansacResult {
         transform: selected.transform,
         inliers: selected.inliers.clone(),
+        hypotheses,
         distinct_hypotheses: distinct.len(),
         second_best_inliers: runner_up.map_or(0, |candidate| candidate.inliers.len()),
         inlier_margin: runner_up.map_or(selected.inliers.len(), |candidate| {
@@ -334,6 +364,7 @@ struct RankedHypothesis {
     transform: SimilarityTransform,
     inliers: Vec<FeatureMatch>,
     average_distance: f64,
+    residual_rms: f64,
     orientation_rms: f64,
     pair_distance_rms: f64,
     quality: f64,
@@ -398,6 +429,7 @@ fn evaluate_hypothesis(
         transform,
         inliers,
         average_distance,
+        residual_rms,
         orientation_rms,
         pair_distance_rms,
         quality,

@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
+use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,10 +17,11 @@ use crate::stitch::StitchParams;
 use finger_bio_core::{
     DescriptorEvidence, DescriptorMode, EdgeAcceptanceConfig, EdgeEvidenceKind,
     EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig, ForegroundConfig,
-    GrayImage, MosaicEdge, PatchEvidence, SimilarityTransform, apply_edge_acceptance,
-    connected_components, extract_features, feature_spread, match_features,
-    measure_descriptor_edge, measure_mosaic_edge, ransac_similarity, transform_angle_error_degrees,
-    transform_translation_error,
+    GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeEndpointClass,
+    RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
+    SoftTopologyEvent, SoftTopologyKind, apply_edge_acceptance, connected_components,
+    extract_features, feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
+    ransac_similarity, transform_angle_error_degrees, transform_translation_error,
 };
 
 type AppError = Box<dyn Error + Send + Sync>;
@@ -148,8 +150,18 @@ struct FrameInput {
     raw: GrayImage,
     normalized: GrayImage,
     gabor: GrayImage,
+    topology_gabor: GrayImage,
     foreground: GrayImage,
     features: Vec<Feature>,
+    topology_binary: GrayImage,
+    topology_uncertainty: GrayImage,
+    topology_skeleton: GrayImage,
+    topology_junction_candidates: Vec<RidgeTopologyEvent>,
+    topology_trace_mask: GrayImage,
+    topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
+    topology_endpoints: Vec<RidgeTopologyEndpoint>,
+    topology_soft: Vec<SoftTopologyEvent>,
+    topology: Vec<RidgeTopologyEvent>,
     foreground_coverage: f64,
 }
 
@@ -1049,8 +1061,18 @@ fn load_frames(paths: &[PathBuf], feature_config: FeatureConfig) -> AppResult<Ve
                 raw,
                 normalized: extraction.normalized,
                 gabor: extraction.gabor_masked,
+                topology_gabor: extraction.gabor,
                 foreground: extraction.foreground,
                 features: extraction.features,
+                topology_binary: extraction.topology_binary,
+                topology_uncertainty: extraction.topology_uncertainty,
+                topology_skeleton: extraction.topology_skeleton,
+                topology_junction_candidates: extraction.topology_junction_candidates,
+                topology_trace_mask: extraction.topology_trace_mask,
+                topology_trace_junction_candidates: extraction.topology_trace_junction_candidates,
+                topology_endpoints: extraction.topology_endpoints,
+                topology_soft: extraction.topology_soft,
+                topology: extraction.topology,
                 foreground_coverage: extraction.foreground_coverage,
             })
         })
@@ -1161,6 +1183,19 @@ fn write_frame_stitch(
     write_frame_patch_corpus(output_dir, frames)?;
     write_frame_patches_csv(output_dir, frames, &poses, &edges)?;
     write_frame_pairwise_csv(output_dir, frames, &edges)?;
+    write_frame_topology_csv(output_dir, frames)?;
+    write_frame_topology_endpoint_csv(output_dir, frames)?;
+    write_frame_soft_topology_csv(output_dir, frames)?;
+    write_frame_topology_junction_csv(output_dir, frames)?;
+    write_frame_topology_trace_junction_csv(output_dir, frames)?;
+    write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;
+    write_frame_hypothesis_csv(
+        output_dir,
+        frames,
+        &edges,
+        measurement.matching,
+        measurement,
+    )?;
     write_frame_report(output_dir, frames, &poses, &edges)?;
     write_frame_stitch_report(output_dir, frames, &poses, &edges)?;
     write_frame_expansion_diagnostics(output_dir, frames, &poses, &edges)?;
@@ -1540,6 +1575,648 @@ fn write_frame_patches_csv(
     Ok(())
 }
 
+fn write_frame_topology_csv(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
+    let mut csv = String::from(
+        "frame,event_index,kind,x,y,other_x,other_y,confidence,boundary_distance,directions_deg,gap_length\n",
+    );
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for (event_index, event) in frame.topology.iter().enumerate() {
+            let directions = event
+                .directions
+                .iter()
+                .map(|angle| format!("{:.1}", angle.to_degrees()))
+                .collect::<Vec<_>>()
+                .join(";");
+            csv.push_str(&format!(
+                "{},{},{},{:.1},{:.1},{},{},{:.3},{:.2},{},{}\n",
+                frame_name(frame_index),
+                event_index,
+                topology_kind_name(event.kind),
+                event.x,
+                event.y,
+                event
+                    .other_x
+                    .map_or_else(String::new, |value| format!("{value:.1}")),
+                event
+                    .other_y
+                    .map_or_else(String::new, |value| format!("{value:.1}")),
+                event.confidence,
+                event.boundary_distance,
+                directions,
+                event
+                    .gap_length
+                    .map_or_else(String::new, |value| format!("{value:.2}")),
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-events.csv"), csv)?;
+    Ok(())
+}
+
+fn write_frame_topology_endpoint_csv(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
+    let mut csv = String::from("frame,endpoint_index,class,x,y,outward_direction_deg,confidence\n");
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for (endpoint_index, endpoint) in frame.topology_endpoints.iter().enumerate() {
+            csv.push_str(&format!(
+                "{},{},{},{:.1},{:.1},{:.1},{:.3}\n",
+                frame_name(frame_index),
+                endpoint_index,
+                endpoint_class_name(endpoint.class),
+                endpoint.x,
+                endpoint.y,
+                endpoint.outward_direction.to_degrees(),
+                endpoint.confidence,
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-endpoints.csv"), csv)?;
+    Ok(())
+}
+
+fn write_frame_soft_topology_csv(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
+    let mut csv = String::from(
+        "frame,event_index,kind,x,y,other_x,other_y,confidence,directions_deg,length,uncertainty_fraction\n",
+    );
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for (event_index, event) in frame.topology_soft.iter().enumerate() {
+            let directions = event
+                .directions
+                .iter()
+                .map(|angle| format!("{:.1}", angle.to_degrees()))
+                .collect::<Vec<_>>()
+                .join(";");
+            csv.push_str(&format!(
+                "{},{},{},{:.1},{:.1},{},{},{:.3},{},{:.2},{:.3}\n",
+                frame_name(frame_index),
+                event_index,
+                soft_topology_kind_name(event.kind),
+                event.x,
+                event.y,
+                event
+                    .other_x
+                    .map_or_else(String::new, |value| format!("{value:.1}")),
+                event
+                    .other_y
+                    .map_or_else(String::new, |value| format!("{value:.1}")),
+                event.confidence,
+                directions,
+                event.length,
+                event.uncertainty_fraction,
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-soft.csv"), csv)?;
+    Ok(())
+}
+
+fn endpoint_class_name(class: RidgeEndpointClass) -> &'static str {
+    match class {
+        RidgeEndpointClass::Ordinary => "ordinary",
+        RidgeEndpointClass::BorderTruncated => "border_truncated",
+        RidgeEndpointClass::UncertaintyTruncated => "uncertainty_truncated",
+    }
+}
+
+fn soft_topology_kind_name(kind: SoftTopologyKind) -> &'static str {
+    match kind {
+        SoftTopologyKind::Continuation => "continuation",
+        SoftTopologyKind::Junction => "junction",
+        SoftTopologyKind::BranchAnomaly => "branch_anomaly",
+    }
+}
+
+fn write_frame_topology_junction_csv(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
+    let mut csv = String::from(
+        "frame,candidate_index,kind,x,y,confidence,boundary_distance,directions_deg\n",
+    );
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for (candidate_index, event) in frame.topology_junction_candidates.iter().enumerate() {
+            let directions = event
+                .directions
+                .iter()
+                .map(|angle| format!("{:.1}", angle.to_degrees()))
+                .collect::<Vec<_>>()
+                .join(";");
+            csv.push_str(&format!(
+                "{},{},{},{:.1},{:.1},{:.3},{:.2},{}\n",
+                frame_name(frame_index),
+                candidate_index,
+                topology_kind_name(event.kind),
+                event.x,
+                event.y,
+                event.confidence,
+                event.boundary_distance,
+                directions,
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-junctions.csv"), csv)?;
+    Ok(())
+}
+
+fn write_frame_topology_trace_junction_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+) -> AppResult<()> {
+    let mut csv = String::from(
+        "frame,candidate_index,kind,x,y,confidence,boundary_distance,directions_deg\n",
+    );
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for (candidate_index, event) in frame.topology_trace_junction_candidates.iter().enumerate()
+        {
+            let directions = event
+                .directions
+                .iter()
+                .map(|angle| format!("{:.1}", angle.to_degrees()))
+                .collect::<Vec<_>>()
+                .join(";");
+            csv.push_str(&format!(
+                "{},{},{},{:.1},{:.1},{:.3},{:.2},{}\n",
+                frame_name(frame_index),
+                candidate_index,
+                topology_kind_name(event.kind),
+                event.x,
+                event.y,
+                event.confidence,
+                event.boundary_distance,
+                directions,
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-trace-junctions.csv"), csv)?;
+    Ok(())
+}
+
+fn topology_kind_name(kind: RidgeTopologyKind) -> &'static str {
+    match kind {
+        RidgeTopologyKind::Ending => "ending",
+        RidgeTopologyKind::Bifurcation => "bifurcation",
+        RidgeTopologyKind::Gap => "gap",
+    }
+}
+
+fn write_frame_topology_pairwise_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    edges: &[MosaicEdge],
+) -> AppResult<()> {
+    let mut csv = String::from(
+        "a,b,descriptor_edge_accepted,topology_support,ending_support,bifurcation_support,gap_support,mean_position_error\n",
+    );
+    for edge in edges {
+        let (ending, bifurcation, gap, mean_error) = topology_transform_support(
+            &frames[edge.a].topology,
+            &frames[edge.b].topology,
+            edge.transform_ab,
+            5.0,
+        );
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{:.2}\n",
+            frame_name(edge.a),
+            frame_name(edge.b),
+            yes_no(edge.accepted),
+            ending + bifurcation + gap,
+            ending,
+            bifurcation,
+            gap,
+            mean_error,
+        ));
+    }
+    fs::write(output_dir.join("topology-pairwise.csv"), csv)?;
+    Ok(())
+}
+
+fn write_frame_hypothesis_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    edges: &[MosaicEdge],
+    matching: MatchConfig,
+    measurement: EdgeMeasurementConfig,
+) -> AppResult<()> {
+    let mut ordered: Vec<_> = edges.iter().collect();
+    ordered.sort_by(|left, right| {
+        right
+            .accepted
+            .cmp(&left.accepted)
+            .then_with(|| right.score.total_cmp(&left.score))
+    });
+    let mut hypotheses_csv = String::from(
+        "a,b,descriptor_edge_accepted,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,mean_topology_error,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
+    );
+    let mut inliers_csv = String::from(
+        "a,b,hypothesis_rank,match_index,feature_a,feature_b,descriptor_distance,ax,ay,bx,by,predicted_bx,predicted_by,residual\n",
+    );
+    let mut soft_matches_csv = String::from(
+        "a,b,hypothesis_rank,match_index,kind,event_a,event_b,geometry_consistent,position_error,direction_error_deg,length_error,score\n",
+    );
+    for edge in ordered {
+        let tentative =
+            match_features(&frames[edge.a].features, &frames[edge.b].features, matching);
+        let ransac = ransac_similarity(
+            &frames[edge.a].features,
+            &frames[edge.b].features,
+            &tentative,
+            measurement.ransac_error,
+        );
+        for (rank, hypothesis) in ransac.hypotheses.iter().enumerate() {
+            let (ending, bifurcation, gap, mean_error) = topology_transform_support(
+                &frames[edge.a].topology,
+                &frames[edge.b].topology,
+                hypothesis.transform,
+                5.0,
+            );
+            let soft_support = soft_topology_transform_support(
+                &frames[edge.a].topology_soft,
+                &frames[edge.b].topology_soft,
+                hypothesis.transform,
+                6.0,
+            );
+            hypotheses_csv.push_str(&format!(
+                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
+                frame_name(edge.a),
+                frame_name(edge.b),
+                yes_no(edge.accepted),
+                rank + 1,
+                hypothesis.inliers.len(),
+                average_hamming_distance(
+                    &frames[edge.a].features,
+                    &frames[edge.b].features,
+                    &hypothesis.inliers,
+                ),
+                hypothesis.residual_rms,
+                hypothesis.orientation_rms_degrees,
+                hypothesis.pair_distance_rms,
+                hypothesis.quality,
+                hypothesis.transform.angle.to_degrees(),
+                hypothesis.transform.tx,
+                hypothesis.transform.ty,
+                ending + bifurcation + gap,
+                topology_weighted_support(ending, bifurcation, gap),
+                ending,
+                bifurcation,
+                gap,
+                mean_error,
+                soft_support.anchor_support,
+                soft_support.geometry_support,
+                soft_support.continuation_support,
+                soft_support.junction_support,
+                soft_support.weighted_support,
+                soft_support.mean_position_error,
+                soft_support.mean_direction_error_degrees,
+            ));
+            for (match_index, soft_match) in soft_support.matches.iter().enumerate() {
+                soft_matches_csv.push_str(&format!(
+                    "{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.5}\n",
+                    frame_name(edge.a),
+                    frame_name(edge.b),
+                    rank + 1,
+                    match_index,
+                    soft_topology_kind_name(frames[edge.a].topology_soft[soft_match.first].kind),
+                    soft_match.first,
+                    soft_match.second,
+                    yes_no(soft_match.geometry_consistent),
+                    soft_match.position_error,
+                    soft_match.direction_error_degrees,
+                    soft_match.length_error,
+                    soft_match.score,
+                ));
+            }
+            append_hypothesis_inliers(
+                &mut inliers_csv,
+                edge.a,
+                edge.b,
+                rank + 1,
+                &frames[edge.a].features,
+                &frames[edge.b].features,
+                hypothesis,
+            );
+        }
+    }
+    fs::write(output_dir.join("hypothesis-pairwise.csv"), hypotheses_csv)?;
+    fs::write(output_dir.join("hypothesis-inliers.csv"), inliers_csv)?;
+    fs::write(
+        output_dir.join("hypothesis-soft-matches.csv"),
+        soft_matches_csv,
+    )?;
+    Ok(())
+}
+
+fn topology_transform_support(
+    first: &[RidgeTopologyEvent],
+    second: &[RidgeTopologyEvent],
+    transform: SimilarityTransform,
+    max_position_error: f64,
+) -> (usize, usize, usize, f64) {
+    let mut used = vec![false; second.len()];
+    let mut ending = 0;
+    let mut bifurcation = 0;
+    let mut gap = 0;
+    let mut error_sum = 0.0;
+    let mut matches = 0;
+    for event in first {
+        let (x, y) = topology_event_anchor(event);
+        let (predicted_x, predicted_y) = transform.transform_point(x, y);
+        let candidate = second
+            .iter()
+            .enumerate()
+            .filter(|(index, other)| {
+                !used[*index]
+                    && other.kind == event.kind
+                    && topology_gap_lengths_compatible(event, other)
+            })
+            .map(|(index, other)| {
+                let (other_x, other_y) = topology_event_anchor(other);
+                (index, (predicted_x - other_x).hypot(predicted_y - other_y))
+            })
+            .filter(|(_, error)| *error <= max_position_error)
+            .min_by(|left, right| left.1.total_cmp(&right.1));
+        let Some((index, error)) = candidate else {
+            continue;
+        };
+        used[index] = true;
+        error_sum += error;
+        matches += 1;
+        match event.kind {
+            RidgeTopologyKind::Ending => ending += 1,
+            RidgeTopologyKind::Bifurcation => bifurcation += 1,
+            RidgeTopologyKind::Gap => gap += 1,
+        }
+    }
+    (
+        ending,
+        bifurcation,
+        gap,
+        if matches == 0 {
+            0.0
+        } else {
+            error_sum / matches as f64
+        },
+    )
+}
+
+fn topology_event_anchor(event: &RidgeTopologyEvent) -> (f64, f64) {
+    match (event.other_x, event.other_y) {
+        (Some(other_x), Some(other_y)) => ((event.x + other_x) * 0.5, (event.y + other_y) * 0.5),
+        _ => (event.x, event.y),
+    }
+}
+
+fn topology_gap_lengths_compatible(
+    first: &RidgeTopologyEvent,
+    second: &RidgeTopologyEvent,
+) -> bool {
+    match (first.gap_length, second.gap_length) {
+        (Some(first), Some(second)) => (first - second).abs() <= 3.0,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn topology_weighted_support(ending: usize, bifurcation: usize, gap: usize) -> usize {
+    ending + bifurcation * 3 + gap * 2
+}
+
+#[derive(Clone, Debug, Default)]
+struct SoftTopologySupport {
+    anchor_support: usize,
+    geometry_support: usize,
+    continuation_support: usize,
+    junction_support: usize,
+    weighted_support: f64,
+    mean_position_error: f64,
+    mean_direction_error_degrees: f64,
+    matches: Vec<SoftTopologyMatch>,
+}
+
+#[derive(Clone, Debug)]
+struct SoftTopologyMatch {
+    first: usize,
+    second: usize,
+    position_error: f64,
+    direction_error_degrees: f64,
+    length_error: f64,
+    score: f64,
+    geometry_consistent: bool,
+}
+
+fn soft_topology_transform_support(
+    first: &[SoftTopologyEvent],
+    second: &[SoftTopologyEvent],
+    transform: SimilarityTransform,
+    max_position_error: f64,
+) -> SoftTopologySupport {
+    let mut candidates = Vec::new();
+    for (first_index, event) in first.iter().enumerate() {
+        let (anchor_x, anchor_y) = soft_topology_anchor(event);
+        let (predicted_x, predicted_y) = transform.transform_point(anchor_x, anchor_y);
+        for (second_index, other) in second.iter().enumerate() {
+            if event.kind != other.kind || event.directions.len() != other.directions.len() {
+                continue;
+            }
+            if event.kind == SoftTopologyKind::BranchAnomaly {
+                continue;
+            }
+            let (other_x, other_y) = soft_topology_anchor(other);
+            let position_error = (predicted_x - other_x).hypot(predicted_y - other_y);
+            if position_error > max_position_error {
+                continue;
+            }
+            let length_error = (event.length - other.length).abs();
+            let length_tolerance = 4.0_f64.max(event.length.max(other.length) * 0.4);
+            if event.kind == SoftTopologyKind::Continuation && length_error > length_tolerance {
+                continue;
+            }
+            let direction_error =
+                soft_direction_set_error(&event.directions, &other.directions, transform.angle);
+            let geometry_limit = match event.kind {
+                SoftTopologyKind::Continuation => 30.0_f64.to_radians(),
+                SoftTopologyKind::Junction => 40.0_f64.to_radians(),
+                SoftTopologyKind::BranchAnomaly => 0.0,
+            };
+            let confidence = (event.confidence.max(0.0) * other.confidence.max(0.0)).sqrt();
+            let uncertainty = (event.uncertainty_fraction * other.uncertainty_fraction).sqrt();
+            let position_score = (1.0 - position_error / max_position_error).max(0.0);
+            let length_score = if event.kind == SoftTopologyKind::Continuation {
+                (1.0 - length_error / length_tolerance).max(0.0)
+            } else {
+                1.0
+            };
+            let direction_score = (1.0 - direction_error / 60.0_f64.to_radians()).max(0.0);
+            let score = confidence
+                * uncertainty
+                * position_score
+                * (0.5 + 0.5 * length_score)
+                * (0.25 + 0.75 * direction_score);
+            candidates.push(SoftTopologyMatch {
+                first: first_index,
+                second: second_index,
+                position_error,
+                direction_error_degrees: direction_error.to_degrees(),
+                length_error,
+                score,
+                geometry_consistent: direction_error <= geometry_limit,
+            });
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.position_error.total_cmp(&right.position_error))
+    });
+    let mut used_first = vec![false; first.len()];
+    let mut used_second = vec![false; second.len()];
+    let mut retained = Vec::new();
+    for candidate in candidates {
+        if used_first[candidate.first] || used_second[candidate.second] {
+            continue;
+        }
+        used_first[candidate.first] = true;
+        used_second[candidate.second] = true;
+        retained.push(candidate);
+    }
+    let mut support = SoftTopologySupport {
+        anchor_support: retained.len(),
+        geometry_support: retained
+            .iter()
+            .filter(|candidate| candidate.geometry_consistent)
+            .count(),
+        weighted_support: retained.iter().map(|candidate| candidate.score).sum(),
+        mean_position_error: retained
+            .iter()
+            .map(|candidate| candidate.position_error)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        mean_direction_error_degrees: retained
+            .iter()
+            .map(|candidate| candidate.direction_error_degrees)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        matches: retained,
+        ..SoftTopologySupport::default()
+    };
+    for candidate in &support.matches {
+        match first[candidate.first].kind {
+            SoftTopologyKind::Continuation => support.continuation_support += 1,
+            SoftTopologyKind::Junction => support.junction_support += 1,
+            SoftTopologyKind::BranchAnomaly => {}
+        }
+    }
+    support
+}
+
+fn soft_topology_anchor(event: &SoftTopologyEvent) -> (f64, f64) {
+    match (event.other_x, event.other_y) {
+        (Some(other_x), Some(other_y)) if event.kind == SoftTopologyKind::Continuation => {
+            ((event.x + other_x) * 0.5, (event.y + other_y) * 0.5)
+        }
+        _ => (event.x, event.y),
+    }
+}
+
+fn soft_direction_set_error(first: &[f64], second: &[f64], transform_angle: f64) -> f64 {
+    if first.len() != second.len() || first.is_empty() {
+        return PI;
+    }
+    let transformed = first
+        .iter()
+        .map(|direction| direction + transform_angle)
+        .collect::<Vec<_>>();
+    let mut used = vec![false; second.len()];
+    soft_direction_assignment_error(&transformed, second, &mut used, 0, 0.0).sqrt()
+        / (first.len() as f64).sqrt()
+}
+
+fn soft_direction_assignment_error(
+    first: &[f64],
+    second: &[f64],
+    used: &mut [bool],
+    index: usize,
+    squared_error: f64,
+) -> f64 {
+    if index == first.len() {
+        return squared_error;
+    }
+    let mut best = f64::INFINITY;
+    for candidate in 0..second.len() {
+        if used[candidate] {
+            continue;
+        }
+        used[candidate] = true;
+        let error = circular_direction_error(first[index], second[candidate]);
+        best = best.min(soft_direction_assignment_error(
+            first,
+            second,
+            used,
+            index + 1,
+            squared_error + error * error,
+        ));
+        used[candidate] = false;
+    }
+    best
+}
+
+fn circular_direction_error(first: f64, second: f64) -> f64 {
+    let delta = (first - second).rem_euclid(2.0 * PI);
+    delta.min(2.0 * PI - delta)
+}
+
+fn average_hamming_distance(
+    first: &[Feature],
+    second: &[Feature],
+    inliers: &[finger_bio_core::FeatureMatch],
+) -> f64 {
+    if inliers.is_empty() {
+        return 9_999.0;
+    }
+    inliers
+        .iter()
+        .map(|candidate| {
+            first[candidate.a]
+                .descriptor
+                .hamming_distance(&second[candidate.b].descriptor) as f64
+        })
+        .sum::<f64>()
+        / inliers.len() as f64
+}
+
+fn append_hypothesis_inliers(
+    csv: &mut String,
+    first_index: usize,
+    second_index: usize,
+    rank: usize,
+    first: &[Feature],
+    second: &[Feature],
+    hypothesis: &RansacHypothesis,
+) {
+    for (match_index, inlier) in hypothesis.inliers.iter().enumerate() {
+        let first_feature = &first[inlier.a];
+        let second_feature = &second[inlier.b];
+        let (predicted_x, predicted_y) = hypothesis
+            .transform
+            .transform_point(first_feature.x as f64, first_feature.y as f64);
+        let residual =
+            (predicted_x - second_feature.x as f64).hypot(predicted_y - second_feature.y as f64);
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{:.2},{},{},{},{},{:.2},{:.2},{:.2}\n",
+            frame_name(first_index),
+            frame_name(second_index),
+            rank,
+            match_index,
+            inlier.a,
+            inlier.b,
+            inlier.distance,
+            first_feature.x,
+            first_feature.y,
+            second_feature.x,
+            second_feature.y,
+            predicted_x,
+            predicted_y,
+            residual,
+        ));
+    }
+}
+
 fn write_frame_pairwise_csv(
     output_dir: &Path,
     frames: &[FrameInput],
@@ -1619,8 +2296,8 @@ fn write_frame_report(
         .map(|frame| frame.foreground_coverage)
         .sum::<f64>()
         / frames.len().max(1) as f64;
-    let report = format!(
-        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/*-features.{{pgm,png}}\n- descriptors/*-descriptor-bits.{{pgm,png}}\n- descriptors/*-spectral.{{pgm,png}}\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
+    let mut report = format!(
+        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/*-descriptor-gallery.png\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
         if edges
             .first()
             .is_some_and(|edge| edge.evidence_kind == EdgeEvidenceKind::ImageAssisted)
@@ -1650,6 +2327,10 @@ fn write_frame_report(
             .count(),
         components.first().map_or(0, Vec::len),
         mean_foreground,
+    );
+    report = report.replace(
+        "- hypothesis-inliers.csv\n",
+        "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n",
     );
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;
     Ok(())
@@ -2219,15 +2900,92 @@ fn write_frame_feature_visualizations(
     name: &str,
     output: &Path,
 ) -> AppResult<()> {
-    draw_features(&frame.raw, &frame.features)
-        .save_pgm(output.join(format!("{name}-features.pgm")))?;
-    save_rgb_png(
-        &output.join(format!("{name}-features.png")),
-        frame.raw.width(),
-        frame.raw.height(),
-        &draw_features_color(&frame.raw, &frame.features),
-    )?;
+    let mut tiles = vec![
+        gallery_tile_from_gray("Raw frame", &frame.raw),
+        gallery_tile_from_gray("Gabor", &frame.topology_gabor),
+        gallery_tile_from_gray("Foreground confidence", &frame.foreground),
+        gallery_tile_with_annotations(
+            "Descriptor keypoints",
+            &frame.raw,
+            feature_annotations(&frame.features),
+            vec![LegendEntry::new([255, 196, 64], "keypoint")],
+        ),
+        gallery_tile_with_annotations(
+            "Hard topology events",
+            &frame.raw,
+            topology_annotations(&frame.topology),
+            vec![
+                LegendEntry::new([34, 211, 238], "ending + direction"),
+                LegendEntry::new([244, 63, 94], "bifurcation arms"),
+                LegendEntry::new([74, 222, 128], "gap"),
+            ],
+        ),
+        gallery_tile_from_gray("Topology binary", &frame.topology_binary),
+        gallery_tile_from_gray("Topology uncertainty", &frame.topology_uncertainty),
+        gallery_tile_from_rgb(
+            "Topology evidence",
+            frame.topology_binary.width(),
+            frame.topology_binary.height(),
+            topology_evidence_rgb(&frame.topology_binary, &frame.topology_uncertainty),
+        ),
+        gallery_tile_from_rgb(
+            "Skeleton overlay",
+            frame.raw.width(),
+            frame.raw.height(),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, [255, 255, 0]),
+        ),
+        gallery_tile_with_annotations(
+            "Topology endpoints",
+            &frame.raw,
+            endpoint_annotations(&frame.topology_endpoints),
+            vec![
+                LegendEntry::new([34, 211, 238], "ordinary endpoint"),
+                LegendEntry::new([96, 165, 250], "border endpoint"),
+                LegendEntry::new([232, 121, 249], "uncertain endpoint"),
+            ],
+        ),
+        gallery_tile_with_annotations(
+            "Soft topology",
+            &frame.raw,
+            soft_topology_annotations(&frame.topology_soft),
+            vec![
+                LegendEntry::new([74, 222, 128], "continuation"),
+                LegendEntry::new([232, 121, 249], "junction arms"),
+                LegendEntry::new([250, 204, 21], "branch anomaly"),
+            ],
+        ),
+        gallery_tile_with_annotations(
+            "Junction candidates",
+            &frame.raw,
+            topology_candidate_annotations(&frame.topology_junction_candidates, &frame.topology),
+            vec![
+                LegendEntry::new([251, 146, 60], "candidate"),
+                LegendEntry::new([244, 63, 94], "accepted bifurcation"),
+                LegendEntry::new([34, 211, 238], "accepted ending"),
+            ],
+        ),
+        gallery_tile_from_rgb(
+            "Trace mask overlay",
+            frame.raw.width(),
+            frame.raw.height(),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_trace_mask, [255, 128, 0]),
+        ),
+        gallery_tile_with_annotations(
+            "Trace junction candidates",
+            &frame.raw,
+            topology_candidate_annotations(
+                &frame.topology_trace_junction_candidates,
+                &frame.topology,
+            ),
+            vec![
+                LegendEntry::new([251, 146, 60], "trace candidate"),
+                LegendEntry::new([244, 63, 94], "accepted bifurcation"),
+                LegendEntry::new([34, 211, 238], "accepted ending"),
+            ],
+        ),
+    ];
     if frame.features.is_empty() {
+        write_frame_gallery_png(output, name, &tiles)?;
         return Ok(());
     }
     let features = &frame.features[..frame.features.len().min(32)];
@@ -2237,26 +2995,15 @@ fn write_frame_feature_visualizations(
     let bit_side = 16;
     let bit_width = columns * bit_side + (columns - 1) * gap;
     let bit_height = rows * bit_side + (rows - 1) * gap;
-    let mut bit_sheet = vec![128; bit_width * bit_height];
     let mut bit_sheet_color = vec![128; bit_width * bit_height * 3];
     let spectral_width = 20;
     let spectral_height = 20;
     let sheet_width = columns * spectral_width + (columns - 1) * gap;
     let sheet_height = rows * spectral_height + (rows - 1) * gap;
-    let mut spectral_sheet = vec![128; sheet_width * sheet_height];
     let mut spectral_sheet_color = vec![128; sheet_width * sheet_height * 3];
     for (index, feature) in features.iter().enumerate() {
         let column = index % columns;
         let row = index / columns;
-        paste_tile(
-            &mut bit_sheet,
-            bit_width,
-            bit_side,
-            bit_side,
-            &descriptor_bits_pixels(feature, bit_side),
-            column * (bit_side + gap),
-            row * (bit_side + gap),
-        );
         paste_rgb_tile(
             &mut bit_sheet_color,
             bit_width,
@@ -2267,15 +3014,6 @@ fn write_frame_feature_visualizations(
             row * (bit_side + gap),
         );
         let spectral = spectral_tile(feature);
-        paste_tile(
-            &mut spectral_sheet,
-            sheet_width,
-            spectral_width,
-            spectral_height,
-            &spectral,
-            column * (spectral_width + gap),
-            row * (spectral_height + gap),
-        );
         paste_rgb_tile(
             &mut spectral_sheet_color,
             sheet_width,
@@ -2286,84 +3024,836 @@ fn write_frame_feature_visualizations(
             row * (spectral_height + gap),
         );
     }
-    GrayImage::new(
-        finger_bio_core::ImageDimensions {
-            width: bit_width,
-            height: bit_height,
-        },
-        bit_sheet,
-    )?
-    .save_pgm(output.join(format!("{name}-descriptor-bits.pgm")))?;
-    save_rgb_png(
-        &output.join(format!("{name}-descriptor-bits.png")),
+    tiles.push(gallery_tile_from_rgb(
+        "Descriptor bits",
         bit_width,
         bit_height,
-        &bit_sheet_color,
-    )?;
-    GrayImage::new(
-        finger_bio_core::ImageDimensions {
-            width: sheet_width,
-            height: sheet_height,
-        },
-        spectral_sheet,
-    )?
-    .save_pgm(output.join(format!("{name}-spectral.pgm")))?;
-    save_rgb_png(
-        &output.join(format!("{name}-spectral.png")),
+        bit_sheet_color,
+    ));
+    tiles.push(gallery_tile_from_rgb(
+        "Spectral descriptors",
         sheet_width,
         sheet_height,
-        &spectral_sheet_color,
-    )?;
+        spectral_sheet_color,
+    ));
+    write_frame_gallery_png(output, name, &tiles)?;
     Ok(())
 }
 
-fn draw_features(image: &GrayImage, features: &[Feature]) -> GrayImage {
-    let mut pixels = image.pixels().to_vec();
-    for feature in features {
-        for delta_y in -1_isize..=1 {
-            let y = feature.y as isize + delta_y;
-            if y >= 0 && y < image.height() as isize {
-                pixels[y as usize * image.width() + feature.x] = 255;
-            }
-        }
-        for delta_x in -1_isize..=1 {
-            let x = feature.x as isize + delta_x;
-            if x >= 0 && x < image.width() as isize {
-                pixels[feature.y * image.width() + x as usize] = 255;
-            }
-        }
-    }
-    GrayImage::new(image.dimensions(), pixels).expect("feature overlay dimensions remain valid")
+struct GalleryTile {
+    caption: &'static str,
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+    annotations: Vec<GalleryAnnotation>,
+    legend: Vec<LegendEntry>,
 }
 
-fn draw_features_color(image: &GrayImage, features: &[Feature]) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(image.pixels().len() * 3);
-    for value in image.pixels() {
-        pixels.extend([*value; 3]);
+#[derive(Clone)]
+enum GalleryAnnotation {
+    Cross {
+        x: f64,
+        y: f64,
+        color: [u8; 3],
+        radius: f64,
+        width: usize,
+    },
+    Line {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        color: [u8; 3],
+        width: usize,
+    },
+    Arrow {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        color: [u8; 3],
+        width: usize,
+    },
+}
+
+#[derive(Clone)]
+struct LegendEntry {
+    color: [u8; 3],
+    label: &'static str,
+}
+
+impl LegendEntry {
+    fn new(color: [u8; 3], label: &'static str) -> Self {
+        Self { color, label }
     }
-    for feature in features {
-        for delta_y in -1_isize..=1 {
-            set_rgb(
+}
+
+fn gallery_tile_from_gray(caption: &'static str, image: &GrayImage) -> GalleryTile {
+    gallery_tile_from_rgb(
+        caption,
+        image.width(),
+        image.height(),
+        gray_to_rgb(image.pixels()),
+    )
+}
+
+fn gallery_tile_from_rgb(
+    caption: &'static str,
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+) -> GalleryTile {
+    GalleryTile {
+        caption,
+        width,
+        height,
+        pixels,
+        annotations: Vec::new(),
+        legend: Vec::new(),
+    }
+}
+
+fn gallery_tile_with_annotations(
+    caption: &'static str,
+    image: &GrayImage,
+    annotations: Vec<GalleryAnnotation>,
+    legend: Vec<LegendEntry>,
+) -> GalleryTile {
+    GalleryTile {
+        caption,
+        width: image.width(),
+        height: image.height(),
+        pixels: gray_to_rgb(image.pixels()),
+        annotations,
+        legend,
+    }
+}
+
+fn write_frame_gallery_png(output: &Path, name: &str, tiles: &[GalleryTile]) -> AppResult<()> {
+    const SCALE: usize = 4;
+    const COLUMNS: usize = 3;
+    const OUTER_MARGIN: usize = 16;
+    const CELL_PADDING: usize = 10;
+    const BORDER: usize = 2;
+    const CAPTION_SCALE: usize = 2;
+    const CAPTION_HEIGHT: usize = 7 * CAPTION_SCALE;
+    const CAPTION_GAP: usize = 6;
+    const LEGEND_SCALE: usize = 1;
+    const LEGEND_LINE_HEIGHT: usize = 10;
+    const LEGEND_GAP: usize = 6;
+    const CELL_GAP: usize = 16;
+
+    let columns = tiles.len().clamp(1, COLUMNS);
+    let rows = tiles.len().div_ceil(columns);
+    let max_image_width = tiles
+        .iter()
+        .map(|tile| tile.width * SCALE)
+        .max()
+        .unwrap_or(0);
+    let max_image_height = tiles
+        .iter()
+        .map(|tile| tile.height * SCALE)
+        .max()
+        .unwrap_or(0);
+    let max_caption_width = tiles
+        .iter()
+        .map(|tile| text_width(tile.caption, CAPTION_SCALE))
+        .max()
+        .unwrap_or(0);
+    let max_legend_width = tiles
+        .iter()
+        .map(|tile| {
+            tile.legend
+                .iter()
+                .map(|entry| 12 + text_width(entry.label, LEGEND_SCALE))
+                .max()
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0);
+    let max_legend_height = tiles
+        .iter()
+        .map(|tile| tile.legend.len() * LEGEND_LINE_HEIGHT)
+        .max()
+        .unwrap_or(0);
+    let cell_width = max_image_width.max(max_caption_width).max(1) + CELL_PADDING * 2 + BORDER * 2;
+    let cell_width = cell_width.max(max_legend_width + CELL_PADDING * 2 + BORDER * 2);
+    let cell_height = max_image_height
+        + CAPTION_GAP
+        + CAPTION_HEIGHT
+        + if max_legend_height == 0 {
+            0
+        } else {
+            LEGEND_GAP + max_legend_height
+        }
+        + CELL_PADDING * 2
+        + BORDER * 2;
+    let width = OUTER_MARGIN * 2 + columns * cell_width + (columns - 1) * CELL_GAP;
+    let height = OUTER_MARGIN * 2 + rows * cell_height + (rows - 1) * CELL_GAP;
+    let mut pixels = vec![24; width * height * 3];
+
+    for (index, tile) in tiles.iter().enumerate() {
+        let column = index % columns;
+        let row = index / columns;
+        let cell_x = OUTER_MARGIN + column * (cell_width + CELL_GAP);
+        let cell_y = OUTER_MARGIN + row * (cell_height + CELL_GAP);
+        fill_rect_rgb(
+            &mut pixels,
+            width,
+            height,
+            cell_x,
+            cell_y,
+            cell_width,
+            cell_height,
+            [229, 231, 235],
+        );
+        fill_rect_rgb(
+            &mut pixels,
+            width,
+            height,
+            cell_x + BORDER,
+            cell_y + BORDER,
+            cell_width - BORDER * 2,
+            cell_height - BORDER * 2,
+            [15, 23, 42],
+        );
+        let image_width = tile.width * SCALE;
+        let image_x = cell_x + (cell_width - image_width) / 2;
+        let image_y = cell_y + CELL_PADDING + BORDER;
+        paste_upscaled_rgb_tile(
+            &mut pixels,
+            width,
+            height,
+            tile.width,
+            tile.height,
+            &tile.pixels,
+            image_x,
+            image_y,
+            SCALE,
+        );
+        draw_gallery_annotations(
+            &mut pixels,
+            width,
+            height,
+            &tile.annotations,
+            image_x,
+            image_y,
+            SCALE,
+        );
+        let caption_width = text_width(tile.caption, CAPTION_SCALE);
+        let caption_x = cell_x + (cell_width - caption_width) / 2;
+        let legend_y = image_y + max_image_height + LEGEND_GAP;
+        if !tile.legend.is_empty() {
+            draw_legend_rgb(
                 &mut pixels,
-                image.width(),
-                image.height(),
-                feature.x as isize,
-                feature.y as isize + delta_y,
-                [255, 196, 64],
+                width,
+                height,
+                cell_x + CELL_PADDING + BORDER,
+                legend_y,
+                &tile.legend,
             );
         }
-        for delta_x in -1_isize..=1 {
-            set_rgb(
-                &mut pixels,
-                image.width(),
-                image.height(),
-                feature.x as isize + delta_x,
-                feature.y as isize,
-                [255, 196, 64],
+        let caption_y = cell_y + cell_height - CELL_PADDING - BORDER - CAPTION_HEIGHT;
+        draw_text_rgb(
+            &mut pixels,
+            width,
+            height,
+            caption_x,
+            caption_y,
+            tile.caption,
+            CAPTION_SCALE,
+            [248, 250, 252],
+        );
+    }
+
+    save_rgb_png(
+        &output.join(format!("{name}-descriptor-gallery.png")),
+        width,
+        height,
+        &pixels,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paste_upscaled_rgb_tile(
+    output: &mut [u8],
+    output_width: usize,
+    output_height: usize,
+    tile_width: usize,
+    tile_height: usize,
+    tile: &[u8],
+    offset_x: usize,
+    offset_y: usize,
+    scale: usize,
+) {
+    for y in 0..tile_height {
+        for x in 0..tile_width {
+            let tile_index = (y * tile_width + x) * 3;
+            let color = [tile[tile_index], tile[tile_index + 1], tile[tile_index + 2]];
+            fill_rect_rgb(
+                output,
+                output_width,
+                output_height,
+                offset_x + x * scale,
+                offset_y + y * scale,
+                scale,
+                scale,
+                color,
             );
+        }
+    }
+}
+
+fn draw_gallery_annotations(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    annotations: &[GalleryAnnotation],
+    offset_x: usize,
+    offset_y: usize,
+    scale: usize,
+) {
+    let map_x = |x: f64| offset_x as f64 + (x + 0.5) * scale as f64;
+    let map_y = |y: f64| offset_y as f64 + (y + 0.5) * scale as f64;
+    for annotation in annotations {
+        match *annotation {
+            GalleryAnnotation::Cross {
+                x,
+                y,
+                color,
+                radius,
+                width: line_width,
+            } => draw_cross_rgb_fine(
+                pixels,
+                width,
+                height,
+                map_x(x),
+                map_y(y),
+                radius * scale as f64,
+                line_width,
+                color,
+            ),
+            GalleryAnnotation::Line {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+                width: line_width,
+            } => draw_rgb_line_fine(
+                pixels,
+                width,
+                height,
+                map_x(x0),
+                map_y(y0),
+                map_x(x1),
+                map_y(y1),
+                line_width,
+                color,
+            ),
+            GalleryAnnotation::Arrow {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+                width: line_width,
+            } => draw_rgb_arrow_fine(
+                pixels,
+                width,
+                height,
+                map_x(x0),
+                map_y(y0),
+                map_x(x1),
+                map_y(y1),
+                line_width,
+                color,
+            ),
+        }
+    }
+}
+
+fn draw_legend_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    legend: &[LegendEntry],
+) {
+    for (index, entry) in legend.iter().enumerate() {
+        let row_y = y + index * 10;
+        fill_rect_rgb(pixels, width, height, x, row_y + 1, 7, 7, entry.color);
+        draw_text_rgb(
+            pixels,
+            width,
+            height,
+            x + 12,
+            row_y,
+            entry.label,
+            1,
+            [226, 232, 240],
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_rect_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    rect_width: usize,
+    rect_height: usize,
+    color: [u8; 3],
+) {
+    let end_y = (y + rect_height).min(height);
+    let end_x = (x + rect_width).min(width);
+    for yy in y..end_y {
+        for xx in x..end_x {
+            let index = (yy * width + xx) * 3;
+            pixels[index..index + 3].copy_from_slice(&color);
+        }
+    }
+}
+
+fn draw_text_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    text: &str,
+    scale: usize,
+    color: [u8; 3],
+) {
+    let mut cursor = x;
+    for character in text.chars() {
+        draw_char_rgb(pixels, width, height, cursor, y, character, scale, color);
+        cursor += 6 * scale;
+    }
+}
+
+fn draw_char_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    character: char,
+    scale: usize,
+    color: [u8; 3],
+) {
+    for (glyph_y, row) in glyph_5x7(character).iter().enumerate() {
+        for glyph_x in 0..5 {
+            if row & (1 << (4 - glyph_x)) != 0 {
+                fill_rect_rgb(
+                    pixels,
+                    width,
+                    height,
+                    x + glyph_x * scale,
+                    y + glyph_y * scale,
+                    scale,
+                    scale,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+fn text_width(text: &str, scale: usize) -> usize {
+    text.chars().count().saturating_mul(6).saturating_sub(1) * scale
+}
+
+fn glyph_5x7(character: char) -> [u8; 7] {
+    match character.to_ascii_uppercase() {
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b00110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        '-' => [0, 0, 0, 0b11111, 0, 0, 0],
+        '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
+        '/' => [
+            0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+        ],
+        ':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
+        '(' => [
+            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
+        ],
+        ')' => [
+            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
+        ],
+        ' ' => [0; 7],
+        _ => [0b11111, 0b00001, 0b00010, 0b00100, 0b00100, 0, 0b00100],
+    }
+}
+
+fn feature_annotations(features: &[Feature]) -> Vec<GalleryAnnotation> {
+    features
+        .iter()
+        .map(|feature| GalleryAnnotation::Cross {
+            x: feature.x as f64,
+            y: feature.y as f64,
+            color: [255, 196, 64],
+            radius: 1.25,
+            width: 2,
+        })
+        .collect()
+}
+
+fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    for endpoint in endpoints {
+        let color = match endpoint.class {
+            RidgeEndpointClass::Ordinary => [34, 211, 238],
+            RidgeEndpointClass::BorderTruncated => [96, 165, 250],
+            RidgeEndpointClass::UncertaintyTruncated => [232, 121, 249],
+        };
+        annotations.push(GalleryAnnotation::Cross {
+            x: endpoint.x,
+            y: endpoint.y,
+            color,
+            radius: 1.5,
+            width: 2,
+        });
+        annotations.push(GalleryAnnotation::Arrow {
+            x0: endpoint.x,
+            y0: endpoint.y,
+            x1: endpoint.x + endpoint.outward_direction.cos() * 5.5,
+            y1: endpoint.y + endpoint.outward_direction.sin() * 5.5,
+            color,
+            width: 2,
+        });
+    }
+    annotations
+}
+
+fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    for event in events {
+        let color = match event.kind {
+            RidgeTopologyKind::Ending => [34, 211, 238],
+            RidgeTopologyKind::Bifurcation => [244, 63, 94],
+            RidgeTopologyKind::Gap => [74, 222, 128],
+        };
+        if let (Some(other_x), Some(other_y)) = (event.other_x, event.other_y) {
+            annotations.push(GalleryAnnotation::Line {
+                x0: event.x,
+                y0: event.y,
+                x1: other_x,
+                y1: other_y,
+                color,
+                width: 2,
+            });
+        }
+        for direction in &event.directions {
+            annotations.push(GalleryAnnotation::Arrow {
+                x0: event.x,
+                y0: event.y,
+                x1: event.x + direction.cos() * 6.0,
+                y1: event.y + direction.sin() * 6.0,
+                color,
+                width: 2,
+            });
+        }
+        annotations.push(GalleryAnnotation::Cross {
+            x: event.x,
+            y: event.y,
+            color,
+            radius: 2.0,
+            width: 2,
+        });
+    }
+    annotations
+}
+
+fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    for event in events {
+        let color = match event.kind {
+            SoftTopologyKind::Continuation => [74, 222, 128],
+            SoftTopologyKind::Junction => [232, 121, 249],
+            SoftTopologyKind::BranchAnomaly => [250, 204, 21],
+        };
+        if let (Some(other_x), Some(other_y)) = (event.other_x, event.other_y) {
+            annotations.push(GalleryAnnotation::Line {
+                x0: event.x,
+                y0: event.y,
+                x1: other_x,
+                y1: other_y,
+                color,
+                width: 2,
+            });
+        }
+        for direction in &event.directions {
+            annotations.push(GalleryAnnotation::Arrow {
+                x0: event.x,
+                y0: event.y,
+                x1: event.x + direction.cos() * 7.0,
+                y1: event.y + direction.sin() * 7.0,
+                color,
+                width: 2,
+            });
+        }
+        annotations.push(GalleryAnnotation::Cross {
+            x: event.x,
+            y: event.y,
+            color,
+            radius: 2.0,
+            width: 2,
+        });
+    }
+    annotations
+}
+
+fn topology_candidate_annotations(
+    candidates: &[RidgeTopologyEvent],
+    accepted: &[RidgeTopologyEvent],
+) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    for event in candidates {
+        annotations.push(GalleryAnnotation::Cross {
+            x: event.x,
+            y: event.y,
+            color: [251, 146, 60],
+            radius: 3.0,
+            width: 2,
+        });
+        for direction in &event.directions {
+            annotations.push(GalleryAnnotation::Arrow {
+                x0: event.x,
+                y0: event.y,
+                x1: event.x + direction.cos() * 5.0,
+                y1: event.y + direction.sin() * 5.0,
+                color: [251, 146, 60],
+                width: 1,
+            });
+        }
+    }
+    for event in accepted {
+        let color = match event.kind {
+            RidgeTopologyKind::Ending => [34, 211, 238],
+            RidgeTopologyKind::Bifurcation => [244, 63, 94],
+            RidgeTopologyKind::Gap => [74, 222, 128],
+        };
+        annotations.push(GalleryAnnotation::Cross {
+            x: event.x,
+            y: event.y,
+            color,
+            radius: 2.0,
+            width: 2,
+        });
+    }
+    annotations
+}
+
+fn draw_mask_overlay_color(image: &GrayImage, mask: &GrayImage, color: [u8; 3]) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(image.pixels().len() * 3);
+    for (value, keep) in image.pixels().iter().zip(mask.pixels()) {
+        if *keep > 0 {
+            pixels.extend(color);
+        } else {
+            pixels.extend([*value; 3]);
         }
     }
     pixels
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_cross_rgb_fine(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: f64,
+    y: f64,
+    radius: f64,
+    line_width: usize,
+    color: [u8; 3],
+) {
+    draw_rgb_line_fine(
+        pixels,
+        width,
+        height,
+        x - radius,
+        y,
+        x + radius,
+        y,
+        line_width,
+        color,
+    );
+    draw_rgb_line_fine(
+        pixels,
+        width,
+        height,
+        x,
+        y - radius,
+        x,
+        y + radius,
+        line_width,
+        color,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rgb_arrow_fine(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    line_width: usize,
+    color: [u8; 3],
+) {
+    draw_rgb_line_fine(pixels, width, height, x0, y0, x1, y1, line_width, color);
+    let angle = (y1 - y0).atan2(x1 - x0);
+    let head = 5.0 + line_width as f64;
+    for offset in [150.0_f64.to_radians(), -150.0_f64.to_radians()] {
+        draw_rgb_line_fine(
+            pixels,
+            width,
+            height,
+            x1,
+            y1,
+            x1 + (angle + offset).cos() * head,
+            y1 + (angle + offset).sin() * head,
+            line_width,
+            color,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rgb_line_fine(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    line_width: usize,
+    color: [u8; 3],
+) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize;
+    let radius = (line_width as isize - 1) / 2;
+    for step in 0..=steps.max(1) {
+        let fraction = step as f64 / steps.max(1) as f64;
+        let x = (x0 + (x1 - x0) * fraction).round() as isize;
+        let y = (y0 + (y1 - y0) * fraction).round() as isize;
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                set_rgb(pixels, width, height, x + dx, y + dy, color);
+            }
+        }
+    }
 }
 
 fn set_rgb(pixels: &mut [u8], width: usize, height: usize, x: isize, y: isize, color: [u8; 3]) {
@@ -2371,23 +3861,6 @@ fn set_rgb(pixels: &mut [u8], width: usize, height: usize, x: isize, y: isize, c
         let index = (y as usize * width + x as usize) * 3;
         pixels[index..index + 3].copy_from_slice(&color);
     }
-}
-
-fn descriptor_bits_pixels(feature: &Feature, side: usize) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(side * side);
-    for index in 0..side * side {
-        if index >= feature.descriptor.bit_len() {
-            pixels.push(128);
-        } else {
-            let value = feature.descriptor.bytes()[index / 8];
-            pixels.push(if value & (1 << (7 - index % 8)) != 0 {
-                255
-            } else {
-                0
-            });
-        }
-    }
-    pixels
 }
 
 fn descriptor_bits_rgb(feature: &Feature, side: usize) -> Vec<u8> {
@@ -2444,23 +3917,6 @@ fn scale_grid(values: &[f64], width: usize, height: usize, scale: usize) -> Vec<
     output
 }
 
-fn paste_tile(
-    output: &mut [u8],
-    output_width: usize,
-    tile_width: usize,
-    tile_height: usize,
-    tile: &[u8],
-    offset_x: usize,
-    offset_y: usize,
-) {
-    for y in 0..tile_height {
-        let output_start = (offset_y + y) * output_width + offset_x;
-        let tile_start = y * tile_width;
-        output[output_start..output_start + tile_width]
-            .copy_from_slice(&tile[tile_start..tile_start + tile_width]);
-    }
-}
-
 fn paste_rgb_tile(
     output: &mut [u8],
     output_width: usize,
@@ -2513,6 +3969,32 @@ fn save_rgb_png(path: &Path, width: usize, height: usize, pixels: &[u8]) -> AppR
         image::ColorType::Rgb8,
     )?;
     Ok(())
+}
+
+fn gray_to_rgb(pixels: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(pixels.len() * 3);
+    for value in pixels {
+        rgb.extend([*value, *value, *value]);
+    }
+    rgb
+}
+
+fn topology_evidence_rgb(hard_ridge: &GrayImage, uncertainty: &GrayImage) -> Vec<u8> {
+    hard_ridge
+        .pixels()
+        .iter()
+        .zip(uncertainty.pixels())
+        .flat_map(|(ridge, uncertain)| {
+            let value = if *ridge != 0 {
+                0
+            } else if *uncertain != 0 {
+                127
+            } else {
+                255
+            };
+            [value, value, value]
+        })
+        .collect()
 }
 
 fn clamp_visual(value: f64) -> u8 {
@@ -3024,6 +4506,88 @@ mod tests {
         assert!(!verification_profile_metrics_accept(
             5, 16.01, 4.0, 6.0, 8.0, 0.25, 40.0
         ));
+    }
+
+    #[test]
+    fn topology_support_counts_events_under_transform() {
+        let event = |kind, x, y| RidgeTopologyEvent {
+            kind,
+            x,
+            y,
+            other_x: None,
+            other_y: None,
+            confidence: 1.0,
+            boundary_distance: 8.0,
+            directions: Vec::new(),
+            gap_length: None,
+        };
+        let first = vec![
+            event(RidgeTopologyKind::Ending, 10.0, 12.0),
+            event(RidgeTopologyKind::Bifurcation, 20.0, 18.0),
+        ];
+        let second = vec![
+            event(RidgeTopologyKind::Ending, 14.0, 9.0),
+            event(RidgeTopologyKind::Bifurcation, 24.0, 15.0),
+        ];
+        let support = topology_transform_support(
+            &first,
+            &second,
+            SimilarityTransform {
+                angle: 0.0,
+                tx: 4.0,
+                ty: -3.0,
+            },
+            1.0,
+        );
+        assert_eq!((support.0, support.1, support.2), (1, 1, 0));
+        assert!(support.3 < 1.0e-9);
+    }
+
+    #[test]
+    fn soft_topology_support_separates_anchor_and_direction_agreement() {
+        let transform = SimilarityTransform {
+            angle: 10.0_f64.to_radians(),
+            tx: 4.0,
+            ty: -3.0,
+        };
+        let first = vec![SoftTopologyEvent {
+            kind: SoftTopologyKind::Junction,
+            x: 10.0,
+            y: 12.0,
+            other_x: None,
+            other_y: None,
+            confidence: 1.0,
+            directions: vec![0.0, 120.0_f64.to_radians(), 240.0_f64.to_radians()],
+            length: 7.0,
+            uncertainty_fraction: 1.0,
+        }];
+        let (x, y) = transform.transform_point(10.0, 12.0);
+        let aligned = vec![SoftTopologyEvent {
+            kind: SoftTopologyKind::Junction,
+            x,
+            y,
+            other_x: None,
+            other_y: None,
+            confidence: 1.0,
+            directions: first[0]
+                .directions
+                .iter()
+                .map(|direction| direction + transform.angle)
+                .collect(),
+            length: 7.0,
+            uncertainty_fraction: 1.0,
+        }];
+        let support = soft_topology_transform_support(&first, &aligned, transform, 6.0);
+        assert_eq!(support.anchor_support, 1);
+        assert_eq!(support.geometry_support, 1);
+        assert!(support.mean_position_error < 1.0e-9);
+        assert!(support.mean_direction_error_degrees < 1.0e-9);
+
+        let mut direction_mismatch = aligned;
+        direction_mismatch[0].directions = vec![0.0, 10.0_f64.to_radians(), 20.0_f64.to_radians()];
+        let support = soft_topology_transform_support(&first, &direction_mismatch, transform, 6.0);
+        assert_eq!(support.anchor_support, 1);
+        assert_eq!(support.geometry_support, 0);
     }
 
     #[test]
