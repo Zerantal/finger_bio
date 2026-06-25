@@ -954,11 +954,14 @@ fn extract_ridge_topology_with_orientation(
         ridge_coherence,
         &evidence.hard_ridge,
     );
-    // This is a ridge-centre graph, not the medial axis of a thresholded
-    // ridge area. In particular, uncertain pixels never become hard graph
-    // connectivity and no gap is closed before topology extraction.
-    let mut skeleton = skeletonize_binary(&trace_mask, width, height);
+    // Hard topology follows continuous hard-ridge bands from the Gabor binary
+    // evidence. The trace mask is retained as a stricter ridge-centre
+    // diagnostic, but it is too brittle to be the primary hard skeleton: weak
+    // but continuous bifurcation bridges can fail the local centre-minimum
+    // test and become disjoint before topology is even measured.
+    let mut skeleton = skeletonize_binary(&evidence.hard_ridge, width, height);
     remove_small_skeleton_components(&mut skeleton, width, height, 4);
+    prune_short_terminal_skeleton_branches(&mut skeleton, width, height, 5.0);
     let junction_candidates =
         topology_bifurcation_events(&skeleton, ridge_confidence, width, height, false);
     let trace_junction_candidates = junction_candidates.clone();
@@ -1077,6 +1080,59 @@ fn remove_small_skeleton_components(
             for index in component {
                 skeleton[index] = false;
             }
+        }
+    }
+}
+
+fn prune_short_terminal_skeleton_branches(
+    skeleton: &mut [bool],
+    width: usize,
+    height: usize,
+    minimum_length: f64,
+) {
+    loop {
+        let degrees = skeleton_degrees(skeleton, width, height);
+        let mut removals = Vec::new();
+        for y in 1..height - 1 {
+            for x in 1..width - 1 {
+                let start = y * width + x;
+                if !skeleton[start] || degrees[start] != 1 {
+                    continue;
+                }
+                let mut branch = vec![start];
+                let mut previous = start;
+                let Some(mut current) = neighbor_indexes(width, height, x, y)
+                    .into_iter()
+                    .find(|neighbor| skeleton[*neighbor])
+                else {
+                    continue;
+                };
+                let mut length = pixel_step_length(start, current, width);
+                while degrees[current] == 2 && length < minimum_length {
+                    branch.push(current);
+                    let Some(next) =
+                        neighbor_indexes(width, height, current % width, current / width)
+                            .into_iter()
+                            .find(|neighbor| skeleton[*neighbor] && *neighbor != previous)
+                    else {
+                        break;
+                    };
+                    previous = current;
+                    current = next;
+                    length += pixel_step_length(previous, current, width);
+                }
+                if length < minimum_length && degrees[current] >= 3 {
+                    removals.extend(branch);
+                }
+            }
+        }
+        if removals.is_empty() {
+            break;
+        }
+        removals.sort_unstable();
+        removals.dedup();
+        for index in removals {
+            skeleton[index] = false;
         }
     }
 }
@@ -3426,6 +3482,30 @@ mod tests {
     }
 
     #[test]
+    fn short_terminal_branch_pruning_preserves_main_bifurcation_courses() {
+        let width = 21;
+        let height = 21;
+        let mut skeleton = vec![false; width * height];
+        for y in 4..=16 {
+            skeleton[y * width + 10] = true;
+        }
+        for x in 10..=16 {
+            skeleton[10 * width + x] = true;
+        }
+        for x in 7..=9 {
+            skeleton[10 * width + x] = true;
+        }
+
+        prune_short_terminal_skeleton_branches(&mut skeleton, width, height, 5.0);
+
+        assert!(skeleton[4 * width + 10]);
+        assert!(skeleton[16 * width + 10]);
+        assert!(skeleton[10 * width + 16]);
+        assert!(!skeleton[10 * width + 7]);
+        assert!(skeleton[10 * width + 10]);
+    }
+
+    #[test]
     fn full_frame_topology_does_not_invent_hard_gap_connections() {
         let width = 33;
         let height = 33;
@@ -3453,13 +3533,13 @@ mod tests {
         );
         assert!(events.iter().any(|event| {
             event.kind == RidgeTopologyKind::Ending
-                && event.y == 24.0
-                && (event.x - 13.0).abs() <= 1.0
+                && (22.0..=26.0).contains(&event.y)
+                && event.x <= 15.0
         }));
         assert!(events.iter().any(|event| {
             event.kind == RidgeTopologyKind::Ending
-                && event.y == 24.0
-                && (event.x - 19.0).abs() <= 1.0
+                && (22.0..=26.0).contains(&event.y)
+                && event.x >= 17.0
         }));
     }
 

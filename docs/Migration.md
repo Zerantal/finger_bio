@@ -306,12 +306,16 @@ tests pass with byte-identical visualization files and zero edge differences.
 
 ### Conservative Ridge Topology
 
-Topology diagnostics no longer thin the complete dark Gabor ridge bands or
-close endpoint gaps. Gabor response and Gabor-derived orientation coherence
-produce a three-state evidence map: hard ridge, hard valley, and uncertain.
-The hard skeleton is formed from transverse ridge-centre minima only; ambiguous
-pixels cannot create graph connectivity. Components shorter than four pixels
-are discarded as isolated evidence.
+Topology diagnostics skeletonize continuous hard Gabor ridge bands from the
+topology-binary evidence rather than only thinning strict transverse
+ridge-centre candidates. This lets a continuous black ridge segment produce a
+continuous hard topology course, including hard bifurcations. Short terminal
+branches below about five pixels are pruned from the hard skeleton; they remain
+candidates for the softer anomaly layer. Gabor response and Gabor-derived
+orientation coherence still produce a three-state evidence map: hard ridge,
+hard valley, and uncertain. Components shorter than four pixels are discarded
+as isolated evidence. Closed loops may remain in the skeleton, but no separate
+loop descriptor is emitted yet.
 
 Descriptor visual output now includes `*-topology-evidence.png`, where black is
 hard ridge, white is hard valley, and gray is uncertain, together with the
