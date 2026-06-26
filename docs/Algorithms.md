@@ -293,3 +293,6 @@ Trace junction candidates
 Descriptor bits
 Spectral descriptors
 ```
+
+Legend terms used in these tiles are defined in
+[DescriptorArtifactGlossary.md](DescriptorArtifactGlossary.md).
