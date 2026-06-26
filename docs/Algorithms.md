@@ -39,7 +39,7 @@ flowchart TD
     H2 --> K
     I1 --> K
     J1 --> K
-    K --> K1["output: descriptors/*-descriptor-gallery.png"]
+    K --> K1["output: descriptors/<patch>/*.png<br/>output: descriptors/flow/*.png<br/>output: descriptors/index.md<br/>output: descriptors/flow.md"]
 ```
 
 The hard topology skeleton is currently built from the black ridge bands in the
@@ -64,7 +64,7 @@ flowchart TD
     A["frame-stitch input directory<br/>captured FT9201 frames"] --> B["Load and index frames"]
     B --> B1["output: patch-corpus.csv"]
     B --> C["Per-frame extraction<br/>features + topology diagnostics"]
-    C --> C1["outputs: patches/*, preprocessed/*,<br/>descriptors/*-descriptor-gallery.png,<br/>topology-*.csv"]
+    C --> C1["outputs: patches/*, preprocessed/*,<br/>descriptors/index.md, descriptors/flow.md,<br/>descriptors/<patch>/*.png, descriptors/flow/*.png,<br/>topology-*.csv"]
     C --> D["All frame pairs"]
     D --> E["Descriptor matching + RANSAC<br/>similarity hypotheses"]
     E --> E1["output: hypothesis-pairwise.csv<br/>output: hypothesis-inliers.csv"]
@@ -241,7 +241,10 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `preprocessed/*-foreground.pgm` | foreground estimation | Contact / usable-area confidence. |
 | `preprocessed/*-normalized.pgm` | preprocessing | Normalized grayscale diagnostic. |
 | `preprocessed/*-gabor.pgm` | preprocessing | Ridge-enhanced Gabor diagnostic. |
-| `descriptors/*-descriptor-gallery.png` | per-frame extraction | Consolidated 4x-upscaled gallery of all frame artifacts. |
+| `descriptors/<patch>/*.png` | per-frame extraction | 4x-upscaled per-frame diagnostic tiles. |
+| `descriptors/flow/*.png` | per-frame extraction | Rust-rendered artifact-lineage flowchart image for each frame. |
+| `descriptors/index.md` | per-frame extraction | Consolidated Markdown gallery for all frame diagnostic tiles. |
+| `descriptors/flow.md` | per-frame extraction | Consolidated Markdown document embedding the rendered flowchart PNGs. |
 | `topology-events.csv` | hard topology extraction | Hard endings, bifurcations, and gap events. |
 | `topology-endpoints.csv` | hard topology extraction | Endpoint class and outward direction. |
 | `topology-soft.csv` | soft topology extraction | Continuations, soft junctions, and branch anomalies. |

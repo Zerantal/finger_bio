@@ -2806,13 +2806,16 @@ spectral distance. Edge thresholds and `avg_hamming` outputs still use the raw
 binary descriptor distance; `avg_spectral` / `avg_inlier_spectral` are reported
 separately so spectral remains a hint rather than a hard veto.
 
-`mosaic-sim` also writes descriptor visual diagnostics under `descriptors/`.
-Each frame gets a `*-descriptor-gallery.png` containing captioned, 4x-upscaled
-tiles for the frame, Gabor/foreground diagnostics, keypoint overlays, topology
-masks/events, descriptor bitmaps, and oriented spectral descriptor grids.
-Topology and descriptor annotations are drawn after upscaling and include
-per-tile legends for endpoint classes, event kinds, and branch-direction
-arrows. Use `--no-descriptor-visuals` to skip them.
+`frame-stitch` also writes descriptor visual diagnostics under `descriptors/`.
+Each frame gets a frame-specific folder containing 4x-upscaled PNG tiles for the
+frame, Gabor/foreground diagnostics, keypoint overlays, topology masks/events,
+descriptor bitmaps, and oriented spectral descriptor grids. The consolidated
+`descriptors/index.md` document renders these tiles as captioned galleries with
+per-tile legends for endpoint classes, event kinds, and branch-direction arrows.
+`descriptors/flow.md` embeds Rust-rendered flowchart PNGs from
+`descriptors/flow/`; these show which diagnostic images feed each derived
+artifact without relying on Mermaid image-node support. Topology and descriptor
+annotations are drawn after upscaling.
 
 Component expansion experiment:
 

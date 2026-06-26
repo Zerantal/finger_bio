@@ -134,7 +134,10 @@ existing Python diagnostic workflow into the Rust CLI:
 
 - `frame-stitch` writes `contact-sheet.pgm`, `mosaic.pgm`, and
   `stitch-report.txt`. It also writes diagnostic `topology-events.csv` and
-  per-frame `descriptors/*-descriptor-gallery.png` diagnostic galleries.
+  per-frame PNG diagnostic tiles under `descriptors/<patch>/`, with a
+  consolidated Markdown gallery at `descriptors/index.md`, Rust-rendered
+  artifact-lineage flowcharts under `descriptors/flow/`, and a consolidated
+  flowchart index at `descriptors/flow.md`.
   Topology extraction uses a ridge-aware confidence mask independently of the
   appearance descriptor,
   skeleton crossing numbers for endings and bifurcations, and aligned ending

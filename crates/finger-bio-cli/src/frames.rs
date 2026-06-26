@@ -1432,6 +1432,7 @@ fn write_frame_patch_assets(
     preprocessed_dir: &Path,
     descriptor_dir: &Path,
 ) -> AppResult<()> {
+    let mut galleries = Vec::with_capacity(frames.len());
     for (index, frame) in frames.iter().enumerate() {
         let name = frame_name(index);
         fs::write(patch_dir.join(format!("{name}.raw")), frame.raw.pixels())?;
@@ -1445,8 +1446,14 @@ fn write_frame_patch_assets(
         frame
             .foreground
             .save_pgm(preprocessed_dir.join(format!("{name}-foreground.pgm")))?;
-        write_frame_feature_visualizations(frame, &name, descriptor_dir)?;
+        galleries.push(write_frame_feature_visualizations(
+            frame,
+            &name,
+            descriptor_dir,
+        )?);
     }
+    write_descriptor_index_markdown(descriptor_dir, &galleries)?;
+    write_descriptor_flow_markdown(descriptor_dir, &galleries)?;
     Ok(())
 }
 
@@ -2297,7 +2304,7 @@ fn write_frame_report(
         .sum::<f64>()
         / frames.len().max(1) as f64;
     let mut report = format!(
-        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/*-descriptor-gallery.png\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
+        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
         if edges
             .first()
             .is_some_and(|edge| edge.evidence_kind == EdgeEvidenceKind::ImageAssisted)
@@ -2899,7 +2906,7 @@ fn write_frame_feature_visualizations(
     frame: &FrameInput,
     name: &str,
     output: &Path,
-) -> AppResult<()> {
+) -> AppResult<FrameGallery> {
     let mut tiles = vec![
         gallery_tile_from_gray("Raw frame", &frame.raw),
         gallery_tile_from_gray("Gabor", &frame.topology_gabor),
@@ -2985,8 +2992,7 @@ fn write_frame_feature_visualizations(
         ),
     ];
     if frame.features.is_empty() {
-        write_frame_gallery_png(output, name, &tiles)?;
-        return Ok(());
+        return write_frame_gallery_assets(output, name, &tiles);
     }
     let features = &frame.features[..frame.features.len().min(32)];
     let columns = features.len().clamp(1, 8);
@@ -3036,8 +3042,19 @@ fn write_frame_feature_visualizations(
         sheet_height,
         spectral_sheet_color,
     ));
-    write_frame_gallery_png(output, name, &tiles)?;
-    Ok(())
+    write_frame_gallery_assets(output, name, &tiles)
+}
+
+struct FrameGallery {
+    name: String,
+    flow_relative_path: String,
+    assets: Vec<GalleryAsset>,
+}
+
+struct GalleryAsset {
+    caption: &'static str,
+    relative_path: String,
+    legend: Vec<LegendEntry>,
 }
 
 struct GalleryTile {
@@ -3129,149 +3146,634 @@ fn gallery_tile_with_annotations(
     }
 }
 
-fn write_frame_gallery_png(output: &Path, name: &str, tiles: &[GalleryTile]) -> AppResult<()> {
+fn write_frame_gallery_assets(
+    output: &Path,
+    name: &str,
+    tiles: &[GalleryTile],
+) -> AppResult<FrameGallery> {
     const SCALE: usize = 4;
-    const COLUMNS: usize = 3;
-    const OUTER_MARGIN: usize = 16;
-    const CELL_PADDING: usize = 10;
-    const BORDER: usize = 2;
-    const CAPTION_SCALE: usize = 2;
-    const CAPTION_HEIGHT: usize = 7 * CAPTION_SCALE;
-    const CAPTION_GAP: usize = 6;
-    const LEGEND_SCALE: usize = 1;
-    const LEGEND_LINE_HEIGHT: usize = 10;
-    const LEGEND_GAP: usize = 6;
-    const CELL_GAP: usize = 16;
 
-    let columns = tiles.len().clamp(1, COLUMNS);
-    let rows = tiles.len().div_ceil(columns);
-    let max_image_width = tiles
-        .iter()
-        .map(|tile| tile.width * SCALE)
-        .max()
-        .unwrap_or(0);
-    let max_image_height = tiles
-        .iter()
-        .map(|tile| tile.height * SCALE)
-        .max()
-        .unwrap_or(0);
-    let max_caption_width = tiles
-        .iter()
-        .map(|tile| text_width(tile.caption, CAPTION_SCALE))
-        .max()
-        .unwrap_or(0);
-    let max_legend_width = tiles
-        .iter()
-        .map(|tile| {
-            tile.legend
-                .iter()
-                .map(|entry| 12 + text_width(entry.label, LEGEND_SCALE))
-                .max()
-                .unwrap_or(0)
-        })
-        .max()
-        .unwrap_or(0);
-    let max_legend_height = tiles
-        .iter()
-        .map(|tile| tile.legend.len() * LEGEND_LINE_HEIGHT)
-        .max()
-        .unwrap_or(0);
-    let cell_width = max_image_width.max(max_caption_width).max(1) + CELL_PADDING * 2 + BORDER * 2;
-    let cell_width = cell_width.max(max_legend_width + CELL_PADDING * 2 + BORDER * 2);
-    let cell_height = max_image_height
-        + CAPTION_GAP
-        + CAPTION_HEIGHT
-        + if max_legend_height == 0 {
-            0
-        } else {
-            LEGEND_GAP + max_legend_height
-        }
-        + CELL_PADDING * 2
-        + BORDER * 2;
-    let width = OUTER_MARGIN * 2 + columns * cell_width + (columns - 1) * CELL_GAP;
-    let height = OUTER_MARGIN * 2 + rows * cell_height + (rows - 1) * CELL_GAP;
-    let mut pixels = vec![24; width * height * 3];
-
-    for (index, tile) in tiles.iter().enumerate() {
-        let column = index % columns;
-        let row = index / columns;
-        let cell_x = OUTER_MARGIN + column * (cell_width + CELL_GAP);
-        let cell_y = OUTER_MARGIN + row * (cell_height + CELL_GAP);
-        fill_rect_rgb(
-            &mut pixels,
-            width,
-            height,
-            cell_x,
-            cell_y,
-            cell_width,
-            cell_height,
-            [229, 231, 235],
-        );
-        fill_rect_rgb(
-            &mut pixels,
-            width,
-            height,
-            cell_x + BORDER,
-            cell_y + BORDER,
-            cell_width - BORDER * 2,
-            cell_height - BORDER * 2,
-            [15, 23, 42],
-        );
-        let image_width = tile.width * SCALE;
-        let image_x = cell_x + (cell_width - image_width) / 2;
-        let image_y = cell_y + CELL_PADDING + BORDER;
-        paste_upscaled_rgb_tile(
-            &mut pixels,
-            width,
-            height,
-            tile.width,
-            tile.height,
-            &tile.pixels,
-            image_x,
-            image_y,
-            SCALE,
-        );
-        draw_gallery_annotations(
-            &mut pixels,
-            width,
-            height,
-            &tile.annotations,
-            image_x,
-            image_y,
-            SCALE,
-        );
-        let caption_width = text_width(tile.caption, CAPTION_SCALE);
-        let caption_x = cell_x + (cell_width - caption_width) / 2;
-        let legend_y = image_y + max_image_height + LEGEND_GAP;
-        if !tile.legend.is_empty() {
-            draw_legend_rgb(
-                &mut pixels,
-                width,
-                height,
-                cell_x + CELL_PADDING + BORDER,
-                legend_y,
-                &tile.legend,
-            );
-        }
-        let caption_y = cell_y + cell_height - CELL_PADDING - BORDER - CAPTION_HEIGHT;
-        draw_text_rgb(
-            &mut pixels,
-            width,
-            height,
-            caption_x,
-            caption_y,
-            tile.caption,
-            CAPTION_SCALE,
-            [248, 250, 252],
-        );
+    let frame_dir = output.join(name);
+    fs::create_dir_all(&frame_dir)?;
+    let mut assets = Vec::with_capacity(tiles.len());
+    for tile in tiles {
+        let file_name = format!("{}.png", gallery_tile_slug(tile.caption));
+        let (width, height, pixels) = render_gallery_tile(tile, SCALE);
+        save_rgb_png(&frame_dir.join(&file_name), width, height, &pixels)?;
+        assets.push(GalleryAsset {
+            caption: tile.caption,
+            relative_path: format!("{name}/{file_name}"),
+            legend: tile.legend.clone(),
+        });
     }
+    let flow_relative_path = write_frame_flow_png(output, name, tiles)?;
+    Ok(FrameGallery {
+        name: name.to_owned(),
+        flow_relative_path,
+        assets,
+    })
+}
 
-    save_rgb_png(
-        &output.join(format!("{name}-descriptor-gallery.png")),
+fn render_gallery_tile(tile: &GalleryTile, scale: usize) -> (usize, usize, Vec<u8>) {
+    let width = tile.width * scale;
+    let height = tile.height * scale;
+    let mut pixels = vec![0; width * height * 3];
+    paste_upscaled_rgb_tile(
+        &mut pixels,
         width,
         height,
-        &pixels,
-    )
+        tile.width,
+        tile.height,
+        &tile.pixels,
+        0,
+        0,
+        scale,
+    );
+    draw_gallery_annotations(&mut pixels, width, height, &tile.annotations, 0, 0, scale);
+    (width, height, pixels)
+}
+
+fn gallery_tile_slug(caption: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in caption.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    if slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+struct FlowNodeSpec {
+    id: &'static str,
+    caption: &'static str,
+    x: usize,
+    y: usize,
+}
+
+struct FlowEdgeSpec {
+    from: &'static str,
+    to: &'static str,
+}
+
+fn write_frame_flow_png(output: &Path, name: &str, tiles: &[GalleryTile]) -> AppResult<String> {
+    const WIDTH: usize = 1_400;
+    const HEIGHT: usize = 1_340;
+    const NODE_WIDTH: usize = 180;
+    const NODE_HEIGHT: usize = 220;
+    const IMAGE_MAX_WIDTH: usize = 150;
+    const IMAGE_MAX_HEIGHT: usize = 150;
+
+    let flow_dir = output.join("flow");
+    fs::create_dir_all(&flow_dir)?;
+    let mut pixels = vec![15; WIDTH * HEIGHT * 3];
+    for chunk in pixels.chunks_mut(3) {
+        chunk.copy_from_slice(&[15, 23, 42]);
+    }
+    draw_text_rgb(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        32,
+        24,
+        &format!("{name} descriptor artifact flow"),
+        3,
+        [248, 250, 252],
+    );
+    draw_text_rgb(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        32,
+        58,
+        "arrows show primary diagnostic image lineage",
+        2,
+        [203, 213, 225],
+    );
+
+    let nodes = flow_node_specs();
+    let edges = flow_edge_specs();
+    draw_flow_edges_rectilinear(
+        &mut pixels,
+        WIDTH,
+        HEIGHT,
+        &nodes,
+        &edges,
+        tiles,
+        NODE_WIDTH,
+        NODE_HEIGHT,
+    );
+
+    for node in nodes {
+        if let Some(tile) = tile_by_caption(tiles, node.caption) {
+            draw_flow_node(
+                &mut pixels,
+                WIDTH,
+                HEIGHT,
+                &node,
+                tile,
+                NODE_WIDTH,
+                NODE_HEIGHT,
+                IMAGE_MAX_WIDTH,
+                IMAGE_MAX_HEIGHT,
+            );
+        }
+    }
+
+    let file_name = format!("{name}-flow.png");
+    save_rgb_png(&flow_dir.join(&file_name), WIDTH, HEIGHT, &pixels)?;
+    Ok(format!("flow/{file_name}"))
+}
+
+fn flow_node_specs() -> Vec<FlowNodeSpec> {
+    vec![
+        FlowNodeSpec {
+            id: "raw",
+            caption: "Raw frame",
+            x: 32,
+            y: 520,
+        },
+        FlowNodeSpec {
+            id: "gabor",
+            caption: "Gabor",
+            x: 260,
+            y: 280,
+        },
+        FlowNodeSpec {
+            id: "foreground",
+            caption: "Foreground confidence",
+            x: 260,
+            y: 760,
+        },
+        FlowNodeSpec {
+            id: "topology_binary",
+            caption: "Topology binary",
+            x: 488,
+            y: 80,
+        },
+        FlowNodeSpec {
+            id: "keypoints",
+            caption: "Descriptor keypoints",
+            x: 488,
+            y: 640,
+        },
+        FlowNodeSpec {
+            id: "topology_uncertainty",
+            caption: "Topology uncertainty",
+            x: 488,
+            y: 360,
+        },
+        FlowNodeSpec {
+            id: "descriptor_bits",
+            caption: "Descriptor bits",
+            x: 716,
+            y: 540,
+        },
+        FlowNodeSpec {
+            id: "topology_evidence",
+            caption: "Topology evidence",
+            x: 716,
+            y: 220,
+        },
+        FlowNodeSpec {
+            id: "spectral",
+            caption: "Spectral descriptors",
+            x: 716,
+            y: 780,
+        },
+        FlowNodeSpec {
+            id: "trace_mask",
+            caption: "Trace mask overlay",
+            x: 716,
+            y: 1_020,
+        },
+        FlowNodeSpec {
+            id: "skeleton",
+            caption: "Skeleton overlay",
+            x: 944,
+            y: 220,
+        },
+        FlowNodeSpec {
+            id: "trace_junctions",
+            caption: "Trace junction candidates",
+            x: 944,
+            y: 1_020,
+        },
+        FlowNodeSpec {
+            id: "hard_events",
+            caption: "Hard topology events",
+            x: 1_172,
+            y: 100,
+        },
+        FlowNodeSpec {
+            id: "endpoints",
+            caption: "Topology endpoints",
+            x: 1_172,
+            y: 340,
+        },
+        FlowNodeSpec {
+            id: "junctions",
+            caption: "Junction candidates",
+            x: 1_172,
+            y: 580,
+        },
+        FlowNodeSpec {
+            id: "soft_topology",
+            caption: "Soft topology",
+            x: 1_172,
+            y: 820,
+        },
+    ]
+}
+
+fn flow_edge_specs() -> Vec<FlowEdgeSpec> {
+    vec![
+        FlowEdgeSpec {
+            from: "raw",
+            to: "gabor",
+        },
+        FlowEdgeSpec {
+            from: "raw",
+            to: "foreground",
+        },
+        FlowEdgeSpec {
+            from: "gabor",
+            to: "keypoints",
+        },
+        FlowEdgeSpec {
+            from: "foreground",
+            to: "keypoints",
+        },
+        FlowEdgeSpec {
+            from: "keypoints",
+            to: "descriptor_bits",
+        },
+        FlowEdgeSpec {
+            from: "keypoints",
+            to: "spectral",
+        },
+        FlowEdgeSpec {
+            from: "gabor",
+            to: "topology_binary",
+        },
+        FlowEdgeSpec {
+            from: "gabor",
+            to: "topology_uncertainty",
+        },
+        FlowEdgeSpec {
+            from: "topology_binary",
+            to: "topology_evidence",
+        },
+        FlowEdgeSpec {
+            from: "topology_uncertainty",
+            to: "topology_evidence",
+        },
+        FlowEdgeSpec {
+            from: "topology_binary",
+            to: "skeleton",
+        },
+        FlowEdgeSpec {
+            from: "skeleton",
+            to: "hard_events",
+        },
+        FlowEdgeSpec {
+            from: "skeleton",
+            to: "endpoints",
+        },
+        FlowEdgeSpec {
+            from: "skeleton",
+            to: "junctions",
+        },
+        FlowEdgeSpec {
+            from: "topology_uncertainty",
+            to: "soft_topology",
+        },
+        FlowEdgeSpec {
+            from: "skeleton",
+            to: "soft_topology",
+        },
+        FlowEdgeSpec {
+            from: "gabor",
+            to: "trace_mask",
+        },
+        FlowEdgeSpec {
+            from: "trace_mask",
+            to: "trace_junctions",
+        },
+    ]
+}
+
+fn find_flow_node<'a>(nodes: &'a [FlowNodeSpec], id: &str) -> Option<&'a FlowNodeSpec> {
+    nodes.iter().find(|node| node.id == id)
+}
+
+fn tile_by_caption<'a>(tiles: &'a [GalleryTile], caption: &str) -> Option<&'a GalleryTile> {
+    tiles.iter().find(|tile| tile.caption == caption)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_flow_edges_rectilinear(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    nodes: &[FlowNodeSpec],
+    edges: &[FlowEdgeSpec],
+    tiles: &[GalleryTile],
+    node_width: usize,
+    node_height: usize,
+) {
+    const EDGE_COLOR: [u8; 3] = [148, 163, 184];
+    const LINE_WIDTH: usize = 3;
+
+    for source in nodes {
+        if tile_by_caption(tiles, source.caption).is_none() {
+            continue;
+        }
+        let mut targets = edges
+            .iter()
+            .filter(|edge| edge.from == source.id)
+            .filter_map(|edge| find_flow_node(nodes, edge.to))
+            .filter(|target| tile_by_caption(tiles, target.caption).is_some())
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            continue;
+        }
+        targets.sort_by_key(|target| (target.x, target.y));
+        let source_x = (source.x + node_width) as f64;
+        let source_y = (source.y + node_height / 2) as f64;
+        let bus_x = flow_bus_x(source, &targets, node_width);
+        let min_y = targets
+            .iter()
+            .map(|target| flow_target_y(target, node_height))
+            .fold(source_y, f64::min);
+        let max_y = targets
+            .iter()
+            .map(|target| flow_target_y(target, node_height))
+            .fold(source_y, f64::max);
+
+        draw_rgb_line_fine(
+            pixels, width, height, source_x, source_y, bus_x, source_y, LINE_WIDTH, EDGE_COLOR,
+        );
+        draw_rgb_line_fine(
+            pixels, width, height, bus_x, min_y, bus_x, max_y, LINE_WIDTH, EDGE_COLOR,
+        );
+        for target in targets {
+            let target_x = target.x as f64;
+            let target_y = flow_target_y(target, node_height);
+            draw_rgb_line_fine(
+                pixels, width, height, bus_x, target_y, target_x, target_y, LINE_WIDTH, EDGE_COLOR,
+            );
+            draw_arrow_head_rgb(
+                pixels,
+                width,
+                height,
+                target_x - 1.0,
+                target_y,
+                0.0,
+                LINE_WIDTH,
+                EDGE_COLOR,
+            );
+        }
+    }
+}
+
+fn flow_bus_x(source: &FlowNodeSpec, targets: &[&FlowNodeSpec], node_width: usize) -> f64 {
+    let source_right = (source.x + node_width) as f64;
+    let nearest_target_left = targets
+        .iter()
+        .map(|target| target.x)
+        .min()
+        .unwrap_or(source.x + node_width) as f64;
+    let available = nearest_target_left - source_right;
+    if available > 56.0 {
+        source_right + available * 0.45
+    } else {
+        let offset: f64 = match source.id {
+            "topology_binary" => 12.0,
+            "topology_uncertainty" => 24.0,
+            "keypoints" => 36.0,
+            "foreground" => 36.0,
+            "trace_mask" => 24.0,
+            _ => 20.0,
+        };
+        source_right + offset.min((available - 4.0).max(12.0))
+    }
+}
+
+fn flow_target_y(target: &FlowNodeSpec, node_height: usize) -> f64 {
+    (target.y + node_height / 2) as f64
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_arrow_head_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: f64,
+    y: f64,
+    angle: f64,
+    line_width: usize,
+    color: [u8; 3],
+) {
+    let head = 6.0 + line_width as f64;
+    for offset in [150.0_f64.to_radians(), -150.0_f64.to_radians()] {
+        draw_rgb_line_fine(
+            pixels,
+            width,
+            height,
+            x,
+            y,
+            x + (angle + offset).cos() * head,
+            y + (angle + offset).sin() * head,
+            line_width,
+            color,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_flow_node(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    node: &FlowNodeSpec,
+    tile: &GalleryTile,
+    node_width: usize,
+    node_height: usize,
+    image_max_width: usize,
+    image_max_height: usize,
+) {
+    fill_rect_rgb(
+        pixels,
+        width,
+        height,
+        node.x,
+        node.y,
+        node_width,
+        node_height,
+        [226, 232, 240],
+    );
+    fill_rect_rgb(
+        pixels,
+        width,
+        height,
+        node.x + 2,
+        node.y + 2,
+        node_width - 4,
+        node_height - 4,
+        [30, 41, 59],
+    );
+    let (rendered_width, rendered_height, rendered_pixels) = render_gallery_tile(tile, 4);
+    let (thumb_width, thumb_height, thumb_pixels) = fit_rgb_nearest(
+        rendered_width,
+        rendered_height,
+        &rendered_pixels,
+        image_max_width,
+        image_max_height,
+    );
+    let image_x = node.x + (node_width - thumb_width) / 2;
+    let image_y = node.y + 12;
+    paste_rgb_tile(
+        pixels,
+        width,
+        thumb_width,
+        thumb_height,
+        &thumb_pixels,
+        image_x,
+        image_y,
+    );
+    draw_wrapped_centered_text_rgb(
+        pixels,
+        width,
+        height,
+        node.x + 8,
+        node.y + image_max_height + 24,
+        node_width - 16,
+        node.caption,
+        2,
+        [248, 250, 252],
+    );
+}
+
+fn fit_rgb_nearest(
+    source_width: usize,
+    source_height: usize,
+    source: &[u8],
+    max_width: usize,
+    max_height: usize,
+) -> (usize, usize, Vec<u8>) {
+    let width_scale = max_width as f64 / source_width.max(1) as f64;
+    let height_scale = max_height as f64 / source_height.max(1) as f64;
+    let scale = width_scale.min(height_scale).min(1.0);
+    let output_width = ((source_width as f64 * scale).round() as usize).max(1);
+    let output_height = ((source_height as f64 * scale).round() as usize).max(1);
+    let mut output = vec![0; output_width * output_height * 3];
+    for y in 0..output_height {
+        let source_y = ((y as f64 / scale).floor() as usize).min(source_height - 1);
+        for x in 0..output_width {
+            let source_x = ((x as f64 / scale).floor() as usize).min(source_width - 1);
+            let source_index = (source_y * source_width + source_x) * 3;
+            let output_index = (y * output_width + x) * 3;
+            output[output_index..output_index + 3]
+                .copy_from_slice(&source[source_index..source_index + 3]);
+        }
+    }
+    (output_width, output_height, output)
+}
+
+fn write_descriptor_index_markdown(output: &Path, galleries: &[FrameGallery]) -> AppResult<()> {
+    let mut markdown = String::from(
+        "# Descriptor galleries\n\n\
+         These diagnostics are generated from the descriptor/topology pipeline. \
+         Images are rendered at 4x frame resolution so annotations can be drawn \
+         above the source-pixel grid.\n\n\
+         See [`flow.md`](flow.md) for artifact-lineage flowcharts using the same images.\n\n",
+    );
+
+    for gallery in galleries {
+        markdown.push_str(&format!("## {}\n\n", gallery.name));
+        for chunk in gallery.assets.chunks(3) {
+            markdown.push_str("| | | |\n| --- | --- | --- |\n");
+            markdown.push('|');
+            for asset in chunk {
+                markdown.push(' ');
+                markdown.push_str(&gallery_table_cell(&gallery.name, asset));
+                markdown.push_str(" |");
+            }
+            for _ in chunk.len()..3 {
+                markdown.push_str("  |");
+            }
+            markdown.push_str("\n\n");
+        }
+    }
+
+    fs::write(output.join("index.md"), markdown)?;
+    Ok(())
+}
+
+fn write_descriptor_flow_markdown(output: &Path, galleries: &[FrameGallery]) -> AppResult<()> {
+    let mut markdown = String::from(
+        "# Descriptor artifact flow\n\n\
+         Each section shows how the per-frame diagnostic images relate to one \
+         another. The flowcharts are rendered as PNG files by `finger-bio` so \
+         they work in Markdown viewers that cannot render Mermaid image nodes. \
+         Arrows describe artifact lineage only; real frame stitching still uses \
+         descriptors and derived topology rather than source-image comparison. \
+         Several overlay tiles are drawn on top of the raw frame; those raw \
+         backing-image relationships are implicit so the rendered flow can stay \
+         planar and non-crossing.\n\n\
+         See [`index.md`](index.md) for the individual image tiles as a plain gallery.\n\n",
+    );
+
+    for gallery in galleries {
+        markdown.push_str(&format!("## {}\n\n", gallery.name));
+        markdown.push_str(&format!(
+            "![{} artifact flow]({})\n\n",
+            markdown_escape_attr(&gallery.name),
+            markdown_escape_attr(&gallery.flow_relative_path),
+        ));
+    }
+
+    fs::write(output.join("flow.md"), markdown)?;
+    Ok(())
+}
+
+fn gallery_table_cell(frame_name: &str, asset: &GalleryAsset) -> String {
+    let mut cell = format!(
+        "<img src=\"{}\" alt=\"{}: {}\" /><br><strong>{}</strong>",
+        markdown_escape_attr(&asset.relative_path),
+        markdown_escape_attr(frame_name),
+        markdown_escape_attr(asset.caption),
+        markdown_escape_html(asset.caption),
+    );
+    for entry in &asset.legend {
+        cell.push_str(&format!(
+            "<br><span style=\"color: rgb({}, {}, {});\">■</span> {}",
+            entry.color[0],
+            entry.color[1],
+            entry.color[2],
+            markdown_escape_html(entry.label),
+        ));
+    }
+    cell
+}
+
+fn markdown_escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn markdown_escape_attr(value: &str) -> String {
+    markdown_escape_html(value).replace('"', "&quot;")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3373,30 +3875,6 @@ fn draw_gallery_annotations(
     }
 }
 
-fn draw_legend_rgb(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    legend: &[LegendEntry],
-) {
-    for (index, entry) in legend.iter().enumerate() {
-        let row_y = y + index * 10;
-        fill_rect_rgb(pixels, width, height, x, row_y + 1, 7, 7, entry.color);
-        draw_text_rgb(
-            pixels,
-            width,
-            height,
-            x + 12,
-            row_y,
-            entry.label,
-            1,
-            [226, 232, 240],
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn fill_rect_rgb(
     pixels: &mut [u8],
@@ -3415,6 +3893,56 @@ fn fill_rect_rgb(
             let index = (yy * width + xx) * 3;
             pixels[index..index + 3].copy_from_slice(&color);
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wrapped_centered_text_rgb(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    max_width: usize,
+    text: &str,
+    scale: usize,
+    color: [u8; 3],
+) {
+    let max_chars = (max_width / (6 * scale)).max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let proposed_len = if current.is_empty() {
+            word.len()
+        } else {
+            current.len() + 1 + word.len()
+        };
+        if proposed_len > max_chars && !current.is_empty() {
+            lines.push(current);
+            current = word.to_owned();
+        } else {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    for (index, line) in lines.iter().take(3).enumerate() {
+        let line_width = text_width(line, scale);
+        let line_x = x + max_width.saturating_sub(line_width) / 2;
+        draw_text_rgb(
+            pixels,
+            width,
+            height,
+            line_x,
+            y + index * 8 * scale,
+            line,
+            scale,
+            color,
+        );
     }
 }
 
@@ -3578,16 +4106,8 @@ fn glyph_5x7(character: char) -> [u8; 7] {
             0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
         ],
         '-' => [0, 0, 0, 0b11111, 0, 0, 0],
-        '+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
         '/' => [
             0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
-        ],
-        ':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
-        '(' => [
-            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
-        ],
-        ')' => [
-            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
         ],
         ' ' => [0; 7],
         _ => [0b11111, 0b00001, 0b00010, 0b00100, 0b00100, 0, 0b00100],
