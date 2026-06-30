@@ -28,7 +28,7 @@ flowchart TD
     F --> G["Hard topology skeleton<br/>skeletonize continuous hard ridge bands<br/>prune short terminal branches"]
     G --> G1["gallery: Skeleton overlay"]
     G --> H["Hard topology events<br/>endings, bifurcations, gaps"]
-    H --> H1["output: topology-events.csv<br/>output: topology-endpoints.csv<br/>output: topology-junctions.csv"]
+    H --> H1["output: topology-events.csv<br/>output: topology-endpoints.csv<br/>output: topology-junctions.csv<br/>output: topology-rejections.csv"]
     H --> H2["gallery: Hard topology events<br/>gallery: Topology endpoints<br/>gallery: Junction candidates"]
     D --> I["Trace-mask diagnostic<br/>older ridge-centre candidate path"]
     I --> I1["output: topology-trace-junctions.csv<br/>gallery: Trace mask overlay<br/>gallery: Trace junction candidates"]
@@ -50,6 +50,14 @@ Short terminal branches near junctions are pruned so tiny, non-repeatable burrs
 do not become strong topology events. Loops may remain in the skeleton for
 diagnostics, but the current descriptor set does not emit an explicit loop
 event.
+
+`frame-stitch` uses `bright-lines` topology by default. This inverts the Gabor
+image for topology extraction only, so the same dark-line skeleton logic can be
+used to trace the opposite Gabor polarity. Pass `--invert-topology-polarity` to
+select the original `dark-lines` topology channel. Descriptor keypoint selection
+and descriptor sampling continue to use the original Gabor image in both modes.
+This makes it possible to compare valley-like and ridge-like topology channels
+without changing descriptor matching.
 
 Soft topology is deliberately weaker evidence. It records continuations across
 uncertain breaks, uncertain junctions, and `branch_anomaly` events found from
@@ -249,6 +257,7 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `topology-endpoints.csv` | hard topology extraction | Endpoint class and outward direction. |
 | `topology-soft.csv` | soft topology extraction | Continuations, soft junctions, and branch anomalies. |
 | `topology-junctions.csv` | hard topology extraction | Junction candidates and accepted hard topology context. |
+| `topology-rejections.csv` | hard topology extraction | Rejected local bifurcation-like skeleton junctions. `confidence` is branch topology support from sustained traced arms; `foreground_confidence` and `boundary_distance` report the stricter foreground/contact mask separately. |
 | `topology-trace-junctions.csv` | trace diagnostic | Junction candidates from the older ridge-centre trace mask. |
 | `topology-pairwise.csv` | pairwise topology audit | Hard topology support under accepted and rejected edge transforms. |
 | `hypothesis-pairwise.csv` | RANSAC hypothesis audit | Ranked descriptor transforms with hard/soft topology support metrics. |

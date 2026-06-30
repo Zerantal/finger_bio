@@ -676,6 +676,7 @@ fn feature_config(options: &MosaicOptions) -> FeatureConfig {
         border: options.border,
         nonmax_radius: options.nonmax_radius,
         descriptor_mode: options.descriptor_mode.into(),
+        topology_polarity: Default::default(),
         foreground: ForegroundConfig {
             enabled: !options.no_foreground_mask,
             ridge_filter: !options.no_ridge_foreground,

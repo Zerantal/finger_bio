@@ -19,7 +19,8 @@ use finger_bio_core::{
     EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig, ForegroundConfig,
     GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeEndpointClass,
     RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
-    SoftTopologyEvent, SoftTopologyKind, apply_edge_acceptance, connected_components,
+    SoftTopologyEvent, SoftTopologyKind, TopologyJunctionRejection,
+    TopologyJunctionRejectionReason, TopologyPolarity, apply_edge_acceptance, connected_components,
     extract_features, feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
     ransac_similarity, transform_angle_error_degrees, transform_translation_error,
 };
@@ -50,6 +51,13 @@ impl From<FrameDescriptorChoice> for DescriptorMode {
             FrameDescriptorChoice::Profile => Self::Profile,
             FrameDescriptorChoice::Structural => Self::Structural,
         }
+    }
+}
+
+fn topology_polarity_name(value: TopologyPolarity) -> &'static str {
+    match value {
+        TopologyPolarity::DarkLines => "dark-lines",
+        TopologyPolarity::BrightLines => "bright-lines",
     }
 }
 
@@ -85,6 +93,10 @@ pub struct FrameStitchArgs {
     /// Use ridge-aware foreground eligibility for keypoint extraction.
     #[arg(long)]
     ridge_foreground: bool,
+    /// Use the original dark-line topology polarity instead of the default
+    /// inverted/bright-line topology polarity.
+    #[arg(long)]
+    invert_topology_polarity: bool,
     /// Legacy mode: allow enhanced frame pixels to validate descriptor matches.
     #[arg(long)]
     image_assisted: bool,
@@ -157,6 +169,7 @@ struct FrameInput {
     topology_uncertainty: GrayImage,
     topology_skeleton: GrayImage,
     topology_junction_candidates: Vec<RidgeTopologyEvent>,
+    topology_junction_rejections: Vec<TopologyJunctionRejection>,
     topology_trace_mask: GrayImage,
     topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
     topology_endpoints: Vec<RidgeTopologyEndpoint>,
@@ -226,6 +239,11 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     let frame_paths = discover_frame_paths(&arguments.inputs)?;
     let output_dir = resolve_output_dir(&arguments.inputs, arguments.output_dir.as_deref())?;
     fs::create_dir_all(&output_dir)?;
+    let topology_polarity = if arguments.invert_topology_polarity {
+        TopologyPolarity::DarkLines
+    } else {
+        TopologyPolarity::BrightLines
+    };
     let frames = load_frames(
         &frame_paths,
         FeatureConfig {
@@ -234,6 +252,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
             min_coherence: arguments.min_coherence,
             nonmax_radius: arguments.nonmax_radius,
             descriptor_mode: arguments.descriptor_mode.into(),
+            topology_polarity,
             foreground: ForegroundConfig {
                 ridge_filter: arguments.ridge_foreground,
                 ..ForegroundConfig::default()
@@ -246,7 +265,13 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     } else {
         StitchParams::default()
     };
-    write_frame_stitch(&frames, &output_dir, &params, arguments.image_assisted)?;
+    write_frame_stitch(
+        &frames,
+        &output_dir,
+        &params,
+        arguments.image_assisted,
+        topology_polarity,
+    )?;
     println!(
         "stitched {} frame(s) into {}",
         frames.len(),
@@ -1068,6 +1093,7 @@ fn load_frames(paths: &[PathBuf], feature_config: FeatureConfig) -> AppResult<Ve
                 topology_uncertainty: extraction.topology_uncertainty,
                 topology_skeleton: extraction.topology_skeleton,
                 topology_junction_candidates: extraction.topology_junction_candidates,
+                topology_junction_rejections: extraction.topology_junction_rejections,
                 topology_trace_mask: extraction.topology_trace_mask,
                 topology_trace_junction_candidates: extraction.topology_trace_junction_candidates,
                 topology_endpoints: extraction.topology_endpoints,
@@ -1084,6 +1110,7 @@ fn write_frame_stitch(
     output_dir: &Path,
     params: &StitchParams,
     image_assisted: bool,
+    topology_polarity: TopologyPolarity,
 ) -> AppResult<()> {
     let patch_dir = output_dir.join("patches");
     let preprocessed_dir = output_dir.join("preprocessed");
@@ -1187,6 +1214,7 @@ fn write_frame_stitch(
     write_frame_topology_endpoint_csv(output_dir, frames)?;
     write_frame_soft_topology_csv(output_dir, frames)?;
     write_frame_topology_junction_csv(output_dir, frames)?;
+    write_frame_topology_rejection_csv(output_dir, frames)?;
     write_frame_topology_trace_junction_csv(output_dir, frames)?;
     write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_hypothesis_csv(
@@ -1196,7 +1224,7 @@ fn write_frame_stitch(
         measurement.matching,
         measurement,
     )?;
-    write_frame_report(output_dir, frames, &poses, &edges)?;
+    write_frame_report(output_dir, frames, &poses, &edges, topology_polarity)?;
     write_frame_stitch_report(output_dir, frames, &poses, &edges)?;
     write_frame_expansion_diagnostics(output_dir, frames, &poses, &edges)?;
     let _ = (sheet_w, sheet_h);
@@ -1721,6 +1749,37 @@ fn write_frame_topology_junction_csv(output_dir: &Path, frames: &[FrameInput]) -
     Ok(())
 }
 
+fn write_frame_topology_rejection_csv(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
+    let mut csv = String::from(
+        "frame,rejection_index,reason,seed_x,seed_y,anchor_x,anchor_y,confidence,foreground_confidence,boundary_distance,raw_branch_count,sustained_branch_count,raw_branch_lengths,raw_branch_directions_deg,sustained_branch_lengths,sustained_branch_directions_deg\n",
+    );
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for (rejection_index, rejection) in frame.topology_junction_rejections.iter().enumerate() {
+            csv.push_str(&format!(
+                "{},{},{},{:.1},{:.1},{:.1},{:.1},{:.3},{:.3},{:.2},{},{},{},{},{},{}\n",
+                frame_name(frame_index),
+                rejection_index,
+                topology_junction_rejection_reason_name(rejection.reason),
+                rejection.seed_x,
+                rejection.seed_y,
+                rejection.x,
+                rejection.y,
+                rejection.confidence,
+                rejection.foreground_confidence,
+                rejection.boundary_distance,
+                rejection.raw_branch_count,
+                rejection.sustained_branch_count,
+                format_float_list(&rejection.raw_branch_lengths),
+                format_angle_list(&rejection.raw_branch_directions),
+                format_float_list(&rejection.sustained_branch_lengths),
+                format_angle_list(&rejection.sustained_branch_directions),
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-rejections.csv"), csv)?;
+    Ok(())
+}
+
 fn write_frame_topology_trace_junction_csv(
     output_dir: &Path,
     frames: &[FrameInput],
@@ -1752,6 +1811,36 @@ fn write_frame_topology_trace_junction_csv(
     }
     fs::write(output_dir.join("topology-trace-junctions.csv"), csv)?;
     Ok(())
+}
+
+fn topology_junction_rejection_reason_name(
+    reason: TopologyJunctionRejectionReason,
+) -> &'static str {
+    match reason {
+        TopologyJunctionRejectionReason::NoAnchor => "no_anchor",
+        TopologyJunctionRejectionReason::LowConfidence => "low_topology_support",
+        TopologyJunctionRejectionReason::NearBoundary => "near_boundary",
+        TopologyJunctionRejectionReason::InsufficientSustainedBranches => {
+            "insufficient_sustained_branches"
+        }
+        TopologyJunctionRejectionReason::InvalidBranchGeometry => "invalid_branch_geometry",
+    }
+}
+
+fn format_float_list(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|value| format!("{value:.2}"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn format_angle_list(angles: &[f64]) -> String {
+    angles
+        .iter()
+        .map(|angle| format!("{:.1}", angle.to_degrees()))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn topology_kind_name(kind: RidgeTopologyKind) -> &'static str {
@@ -2295,6 +2384,7 @@ fn write_frame_report(
     frames: &[FrameInput],
     poses: &[Option<SimilarityTransform>],
     edges: &[MosaicEdge],
+    topology_polarity: TopologyPolarity,
 ) -> AppResult<()> {
     let components = connected_components(frames.len(), edges);
     let placed = poses.iter().filter(|pose| pose.is_some()).count();
@@ -2304,7 +2394,7 @@ fn write_frame_report(
         .sum::<f64>()
         / frames.len().max(1) as f64;
     let mut report = format!(
-        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
+        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
         if edges
             .first()
             .is_some_and(|edge| edge.evidence_kind == EdgeEvidenceKind::ImageAssisted)
@@ -2313,6 +2403,7 @@ fn write_frame_report(
         } else {
             "descriptor-only"
         },
+        topology_polarity_name(topology_polarity),
         WIDTH,
         HEIGHT,
         frames.len(),
@@ -2339,6 +2430,7 @@ fn write_frame_report(
         "- hypothesis-inliers.csv\n",
         "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n",
     );
+    report.push_str(&program_arguments_report());
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;
     Ok(())
 }
@@ -2374,6 +2466,7 @@ fn write_frame_stitch_report(
             yes_no(poses[edge.b].is_some()),
         ));
     }
+    lines.push(program_arguments_report());
     fs::write(
         output_dir.join("stitch-report.txt"),
         lines.join("\n") + "\n",
@@ -4909,6 +5002,34 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+fn program_arguments_report() -> String {
+    let arguments: Vec<_> = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let command = arguments
+        .iter()
+        .map(|argument| shell_quote(argument))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut report = format!("\ncommand: {command}\nprogram_arguments:\n");
+    for argument in arguments.iter().skip(1) {
+        report.push_str(&format!("- {}\n", shell_quote(argument)));
+    }
+    report
+}
+
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character))
+    {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\"'\"'"))
+    }
+}
+
 fn feature_grid_occupancy(
     features: &[Feature],
     width: usize,
@@ -4980,6 +5101,14 @@ mod tests {
         assert_eq!(stats.p05, 10);
         assert_eq!(stats.p95, 10);
         assert_eq!(stats.spread95, 0);
+    }
+
+    #[test]
+    fn shell_quotes_arguments_for_reproducible_frame_reports() {
+        assert_eq!(shell_quote("--output-dir"), "--output-dir");
+        assert_eq!(shell_quote("two words"), "'two words'");
+        assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
+        assert_eq!(shell_quote(""), "''");
     }
 
     #[test]

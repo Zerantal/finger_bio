@@ -13,7 +13,8 @@ pub mod preprocess;
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
     ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
-    RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction, extract_features,
+    RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
+    TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPolarity, extract_features,
 };
 pub use graph::{
     DescriptorEvidence, EdgeAcceptanceConfig, EdgeEvidenceKind, EdgeMeasurementConfig, MosaicEdge,

@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use crate::GrayImage;
 use crate::preprocess::{
-    PreprocessError, apply_confidence, foreground_confidence, gabor_bank_default,
+    PreprocessError, apply_confidence, foreground_confidence, gabor_bank_default, invert,
     local_standardize_default, orientation_and_coherence_default, ridge_foreground_confidence,
     sobel_gradients,
 };
@@ -51,6 +51,7 @@ pub struct FeatureConfig {
     pub border: usize,
     pub nonmax_radius: usize,
     pub descriptor_mode: DescriptorMode,
+    pub topology_polarity: TopologyPolarity,
     pub foreground: ForegroundConfig,
 }
 
@@ -63,9 +64,22 @@ impl Default for FeatureConfig {
             border: 10,
             nonmax_radius: 4,
             descriptor_mode: DescriptorMode::Random,
+            topology_polarity: TopologyPolarity::BrightLines,
             foreground: ForegroundConfig::default(),
         }
     }
+}
+
+/// Which Gabor polarity should be skeletonized for topology diagnostics.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TopologyPolarity {
+    /// Follow dark Gabor lines. This is the historical behavior and is exposed
+    /// by frame-stitch as `--invert-topology-polarity`.
+    DarkLines,
+    /// Follow bright Gabor lines by inverting the topology source image before
+    /// thresholding/skeletonization. Appearance descriptors are not inverted.
+    #[default]
+    BrightLines,
 }
 
 /// Soft foreground segmentation and descriptor support controls.
@@ -236,6 +250,33 @@ pub struct RidgeTopologyEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TopologyJunctionRejectionReason {
+    NoAnchor,
+    LowConfidence,
+    NearBoundary,
+    InsufficientSustainedBranches,
+    InvalidBranchGeometry,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopologyJunctionRejection {
+    pub reason: TopologyJunctionRejectionReason,
+    pub seed_x: f64,
+    pub seed_y: f64,
+    pub x: f64,
+    pub y: f64,
+    pub confidence: f64,
+    pub foreground_confidence: f64,
+    pub boundary_distance: f64,
+    pub raw_branch_count: usize,
+    pub sustained_branch_count: usize,
+    pub raw_branch_lengths: Vec<f64>,
+    pub sustained_branch_lengths: Vec<f64>,
+    pub raw_branch_directions: Vec<f64>,
+    pub sustained_branch_directions: Vec<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RidgeEndpointClass {
     Ordinary,
     BorderTruncated,
@@ -277,6 +318,7 @@ pub struct TopologyExtraction {
     pub uncertainty: GrayImage,
     pub skeleton: GrayImage,
     pub junction_candidates: Vec<RidgeTopologyEvent>,
+    pub junction_rejections: Vec<TopologyJunctionRejection>,
     pub trace_mask: GrayImage,
     pub trace_junction_candidates: Vec<RidgeTopologyEvent>,
     pub endpoints: Vec<RidgeTopologyEndpoint>,
@@ -298,6 +340,7 @@ pub struct FeatureExtraction {
     pub topology_uncertainty: GrayImage,
     pub topology_skeleton: GrayImage,
     pub topology_junction_candidates: Vec<RidgeTopologyEvent>,
+    pub topology_junction_rejections: Vec<TopologyJunctionRejection>,
     pub topology_trace_mask: GrayImage,
     pub topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
     pub topology_endpoints: Vec<RidgeTopologyEndpoint>,
@@ -384,9 +427,17 @@ pub fn extract_features(
     let normalized = apply_confidence(&normalized_source, &confidence);
     let gabor = gabor_bank_default(image)?;
     let orientation = orientation_and_coherence_default(&normalized_source);
-    let topology_orientation = orientation_and_coherence_default(&gabor);
+    let inverted_topology_gabor;
+    let topology_gabor = match config.topology_polarity {
+        TopologyPolarity::DarkLines => &gabor,
+        TopologyPolarity::BrightLines => {
+            inverted_topology_gabor = invert(&gabor);
+            &inverted_topology_gabor
+        }
+    };
+    let topology_orientation = orientation_and_coherence_default(topology_gabor);
     let topology = extract_ridge_topology_with_orientation(
-        &gabor,
+        topology_gabor,
         topology_confidence.values(),
         topology_orientation.orientations(),
         topology_orientation.coherence(),
@@ -442,6 +493,7 @@ pub fn extract_features(
         topology_uncertainty: topology.uncertainty,
         topology_skeleton: topology.skeleton,
         topology_junction_candidates: topology.junction_candidates,
+        topology_junction_rejections: topology.junction_rejections,
         topology_trace_mask: topology.trace_mask,
         topology_trace_junction_candidates: topology.trace_junction_candidates,
         topology_endpoints: topology.endpoints,
@@ -962,8 +1014,8 @@ fn extract_ridge_topology_with_orientation(
     let mut skeleton = skeletonize_binary(&evidence.hard_ridge, width, height);
     remove_small_skeleton_components(&mut skeleton, width, height, 4);
     prune_short_terminal_skeleton_branches(&mut skeleton, width, height, 5.0);
-    let junction_candidates =
-        topology_bifurcation_events(&skeleton, ridge_confidence, width, height, false);
+    let (junction_candidates, junction_rejections) =
+        topology_bifurcation_analysis(&skeleton, ridge_confidence, width, height, false);
     let trace_junction_candidates = junction_candidates.clone();
     let endpoints = classify_topology_endpoints(
         &skeleton,
@@ -1027,6 +1079,7 @@ fn extract_ridge_topology_with_orientation(
         uncertainty: boolean_image(width, height, &evidence.uncertain),
         skeleton: boolean_image(width, height, &skeleton),
         junction_candidates,
+        junction_rejections,
         trace_mask: boolean_image(width, height, &trace_mask),
         trace_junction_candidates,
         endpoints,
@@ -2412,8 +2465,41 @@ fn topology_bifurcation_events(
     height: usize,
     allow_edge_branches: bool,
 ) -> Vec<RidgeTopologyEvent> {
-    const MIN_EVENT_CONFIDENCE: f64 = 0.15;
-    const MIN_BOUNDARY_DISTANCE: f64 = 2.0;
+    topology_cluster_bifurcation_events(
+        skeleton,
+        ridge_confidence,
+        width,
+        height,
+        allow_edge_branches,
+    )
+}
+
+fn topology_bifurcation_analysis(
+    skeleton: &[bool],
+    ridge_confidence: &[f64],
+    width: usize,
+    height: usize,
+    allow_edge_branches: bool,
+) -> (Vec<RidgeTopologyEvent>, Vec<TopologyJunctionRejection>) {
+    let events = topology_cluster_bifurcation_events(
+        skeleton,
+        ridge_confidence,
+        width,
+        height,
+        allow_edge_branches,
+    );
+    let rejections = topology_local_junction_rejections(skeleton, ridge_confidence, width, height);
+    (events, rejections)
+}
+
+fn topology_cluster_bifurcation_events(
+    skeleton: &[bool],
+    ridge_confidence: &[f64],
+    width: usize,
+    height: usize,
+    allow_edge_branches: bool,
+) -> Vec<RidgeTopologyEvent> {
+    const MIN_TOPOLOGY_SUPPORT: f64 = 0.35;
     const MIN_BRANCH_LENGTH: f64 = 3.0;
     let degrees = skeleton_degrees(skeleton, width, height);
     let mut visited = vec![false; skeleton.len()];
@@ -2429,9 +2515,6 @@ fn topology_bifurcation_events(
             let Some(anchor) = best_cluster_anchor(&cluster, ridge_confidence, width) else {
                 continue;
             };
-            if ridge_confidence[anchor] < MIN_EVENT_CONFIDENCE {
-                continue;
-            }
             let boundary_distance = topology_boundary_distance(
                 ridge_confidence,
                 width,
@@ -2440,9 +2523,6 @@ fn topology_bifurcation_events(
                 anchor / width,
                 10,
             );
-            if boundary_distance < MIN_BOUNDARY_DISTANCE {
-                continue;
-            }
             let mut branches = trace_cluster_branches(skeleton, width, height, &cluster, anchor);
             deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
             let sustained_branches = branches
@@ -2453,17 +2533,24 @@ fn topology_bifurcation_events(
                         || (allow_edge_branches && branch.reaches_edge)
                 })
                 .collect::<Vec<_>>();
+            if sustained_branches.len() < 3 {
+                continue;
+            }
             let Some(branch_directions) = topology_bifurcation_signature(&sustained_branches)
             else {
                 continue;
             };
+            let topology_support = branch_topology_support(&sustained_branches);
+            if topology_support < MIN_TOPOLOGY_SUPPORT {
+                continue;
+            }
             events.push(RidgeTopologyEvent {
                 kind: RidgeTopologyKind::Bifurcation,
                 x: (anchor % width) as f64,
                 y: (anchor / width) as f64,
                 other_x: None,
                 other_y: None,
-                confidence: ridge_confidence[anchor],
+                confidence: topology_support,
                 boundary_distance,
                 directions: branch_directions,
                 gap_length: None,
@@ -2471,6 +2558,176 @@ fn topology_bifurcation_events(
         }
     }
     events
+}
+
+fn topology_local_junction_rejections(
+    skeleton: &[bool],
+    ridge_confidence: &[f64],
+    width: usize,
+    height: usize,
+) -> Vec<TopologyJunctionRejection> {
+    const MIN_TOPOLOGY_SUPPORT: f64 = 0.35;
+    const MIN_BRANCH_LENGTH: f64 = 3.0;
+    let degrees = skeleton_degrees(skeleton, width, height);
+    let mut rejections = Vec::new();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let seed = y * width + x;
+            if !skeleton[seed] || degrees[seed] < 3 {
+                continue;
+            }
+            let local_junction =
+                collect_local_junction_neighborhood(skeleton, &degrees, width, height, seed, 2.0);
+            let mut branches =
+                trace_cluster_branches(skeleton, width, height, &local_junction, seed);
+            deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
+            let sustained_branches = branches
+                .iter()
+                .copied()
+                .filter(|branch| branch.length >= MIN_BRANCH_LENGTH)
+                .collect::<Vec<_>>();
+            let boundary_distance =
+                topology_boundary_distance(ridge_confidence, width, height, x, y, 10);
+            if sustained_branches.len() < 3 {
+                continue;
+            }
+            let topology_support = branch_topology_support(&sustained_branches);
+            let foreground_confidence = ridge_confidence[seed];
+            let reason = if topology_bifurcation_signature(&sustained_branches).is_none() {
+                TopologyJunctionRejectionReason::InvalidBranchGeometry
+            } else if topology_support < MIN_TOPOLOGY_SUPPORT {
+                TopologyJunctionRejectionReason::LowConfidence
+            } else {
+                continue;
+            };
+            rejections.push(topology_junction_rejection_from_branches(
+                reason,
+                seed,
+                seed,
+                width,
+                topology_support,
+                foreground_confidence,
+                boundary_distance,
+                &branches,
+                &sustained_branches,
+            ));
+        }
+    }
+    suppress_nearby_topology_rejections(rejections, 3.0)
+}
+
+fn branch_topology_support(sustained_branches: &[SkeletonBranch]) -> f64 {
+    const DIRECTION_FIT_LENGTH: f64 = 10.0;
+    let mut lengths = sustained_branches
+        .iter()
+        .map(|branch| branch.length.min(DIRECTION_FIT_LENGTH) / DIRECTION_FIT_LENGTH)
+        .collect::<Vec<_>>();
+    lengths.sort_by(|left, right| right.total_cmp(left));
+    lengths.iter().take(3).sum::<f64>() / 3.0
+}
+
+fn collect_local_junction_neighborhood(
+    skeleton: &[bool],
+    degrees: &[usize],
+    width: usize,
+    height: usize,
+    seed: usize,
+    radius: f64,
+) -> Vec<usize> {
+    let seed_x = (seed % width) as f64;
+    let seed_y = (seed / width) as f64;
+    let mut visited = vec![false; skeleton.len()];
+    let mut queue = VecDeque::from([seed]);
+    let mut cluster = Vec::new();
+    visited[seed] = true;
+    while let Some(index) = queue.pop_front() {
+        cluster.push(index);
+        let x = index % width;
+        let y = index / width;
+        for neighbor in neighbor_indexes(width, height, x, y) {
+            if visited[neighbor] || !skeleton[neighbor] || degrees[neighbor] < 2 {
+                continue;
+            }
+            let dx = (neighbor % width) as f64 - seed_x;
+            let dy = (neighbor / width) as f64 - seed_y;
+            if dx.hypot(dy) > radius {
+                continue;
+            }
+            visited[neighbor] = true;
+            queue.push_back(neighbor);
+        }
+    }
+    cluster
+}
+
+fn topology_junction_rejection_from_branches(
+    reason: TopologyJunctionRejectionReason,
+    seed: usize,
+    anchor: usize,
+    width: usize,
+    confidence: f64,
+    foreground_confidence: f64,
+    boundary_distance: f64,
+    branches: &[SkeletonBranch],
+    sustained_branches: &[SkeletonBranch],
+) -> TopologyJunctionRejection {
+    TopologyJunctionRejection {
+        reason,
+        seed_x: (seed % width) as f64,
+        seed_y: (seed / width) as f64,
+        x: (anchor % width) as f64,
+        y: (anchor / width) as f64,
+        confidence,
+        foreground_confidence,
+        boundary_distance,
+        raw_branch_count: branches.len(),
+        sustained_branch_count: sustained_branches.len(),
+        raw_branch_lengths: branches.iter().map(|branch| branch.length).collect(),
+        sustained_branch_lengths: sustained_branches
+            .iter()
+            .map(|branch| branch.length)
+            .collect(),
+        raw_branch_directions: branches.iter().map(|branch| branch.direction).collect(),
+        sustained_branch_directions: sustained_branches
+            .iter()
+            .map(|branch| branch.direction)
+            .collect(),
+    }
+}
+
+fn suppress_nearby_topology_rejections(
+    mut rejections: Vec<TopologyJunctionRejection>,
+    radius: f64,
+) -> Vec<TopologyJunctionRejection> {
+    rejections.sort_by(|left, right| {
+        right
+            .sustained_branch_count
+            .cmp(&left.sustained_branch_count)
+            .then_with(|| right.raw_branch_count.cmp(&left.raw_branch_count))
+            .then_with(|| right.confidence.total_cmp(&left.confidence))
+            .then_with(|| {
+                rejection_branch_length_sum(right).total_cmp(&rejection_branch_length_sum(left))
+            })
+    });
+    let mut retained: Vec<TopologyJunctionRejection> = Vec::new();
+    for rejection in rejections {
+        if retained.iter().any(|other| {
+            (other.seed_x - rejection.seed_x).hypot(other.seed_y - rejection.seed_y) <= radius
+        }) {
+            continue;
+        }
+        retained.push(rejection);
+    }
+    retained.sort_by(|left, right| {
+        left.seed_y
+            .total_cmp(&right.seed_y)
+            .then_with(|| left.seed_x.total_cmp(&right.seed_x))
+    });
+    retained
+}
+
+fn rejection_branch_length_sum(rejection: &TopologyJunctionRejection) -> f64 {
+    rejection.sustained_branch_lengths.iter().sum()
 }
 
 fn topology_bifurcation_signature(branches: &[SkeletonBranch]) -> Option<Vec<f64>> {
