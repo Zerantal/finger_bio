@@ -106,6 +106,41 @@ pub struct FrameStitchArgs {
 }
 
 #[derive(Clone, Debug, Args)]
+pub struct TopologyEvalArgs {
+    /// Capture directories or explicit raw/PGM frame paths.
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+    /// Coordinate-based topology expectations CSV.
+    #[arg(long)]
+    expectations: PathBuf,
+    /// Directory for topology-eval.csv and topology-eval-report.txt.
+    #[arg(long)]
+    output_dir: PathBuf,
+    #[arg(long, value_enum, default_value_t = FrameDescriptorChoice::Hybrid)]
+    descriptor_mode: FrameDescriptorChoice,
+    /// Maximum keypoints retained per frame. Topology extraction is still run
+    /// even when descriptor matching is not evaluated.
+    #[arg(long, default_value_t = 64)]
+    max_features: usize,
+    /// Percentile of eligible detector responses used as the keypoint floor.
+    #[arg(long, default_value_t = 75.0)]
+    min_response_pct: f64,
+    /// Minimum local ridge-orientation coherence at a keypoint.
+    #[arg(long, default_value_t = 0.18)]
+    min_coherence: f64,
+    /// Minimum keypoint distance and non-maximum suppression radius.
+    #[arg(long, default_value_t = 2)]
+    nonmax_radius: usize,
+    /// Use ridge-aware foreground eligibility for keypoint extraction.
+    #[arg(long)]
+    ridge_foreground: bool,
+    /// Use the original dark-line topology polarity instead of the default
+    /// inverted/bright-line topology polarity.
+    #[arg(long)]
+    invert_topology_polarity: bool,
+}
+
+#[derive(Clone, Debug, Args)]
 pub struct FrameVerifyArgs {
     /// Enrollment capture directory.
     enrollment: PathBuf,
@@ -235,6 +270,40 @@ struct RarityEvidence {
     rarity_mean: f64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TopologyExpectedStatus {
+    Accepted,
+    Absent,
+    Rejected,
+    Soft,
+    Any,
+}
+
+#[derive(Clone, Debug)]
+struct TopologyExpectation {
+    case_id: String,
+    frame: String,
+    kind: RidgeTopologyKind,
+    x: f64,
+    y: f64,
+    tolerance: f64,
+    expected: TopologyExpectedStatus,
+    notes: String,
+}
+
+#[derive(Clone, Debug)]
+struct TopologyEvalResult {
+    expectation: TopologyExpectation,
+    passed: bool,
+    hard_matches: usize,
+    rejection_matches: usize,
+    soft_matches: usize,
+    nearest_hard_distance: Option<f64>,
+    nearest_rejection_distance: Option<f64>,
+    nearest_soft_distance: Option<f64>,
+    failure: String,
+}
+
 pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     let frame_paths = discover_frame_paths(&arguments.inputs)?;
     let output_dir = resolve_output_dir(&arguments.inputs, arguments.output_dir.as_deref())?;
@@ -280,6 +349,70 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     println!("wrote {}", output_dir.join("contact-sheet.pgm").display());
     println!("wrote {}", output_dir.join("mosaic.pgm").display());
     println!("wrote {}", output_dir.join("stitch-report.txt").display());
+    Ok(())
+}
+
+pub fn run_topology_eval_command(arguments: &TopologyEvalArgs) -> AppResult<()> {
+    let expectations = read_topology_expectations(&arguments.expectations)?;
+    if expectations.is_empty() {
+        return Err(format!(
+            "no topology expectations found in {}",
+            arguments.expectations.display()
+        )
+        .into());
+    }
+    let frame_paths = discover_frame_paths(&arguments.inputs)?;
+    fs::create_dir_all(&arguments.output_dir)?;
+    let topology_polarity = if arguments.invert_topology_polarity {
+        TopologyPolarity::DarkLines
+    } else {
+        TopologyPolarity::BrightLines
+    };
+    let frames = load_frames(
+        &frame_paths,
+        FeatureConfig {
+            max_features: arguments.max_features,
+            min_response_percentile: arguments.min_response_pct,
+            min_coherence: arguments.min_coherence,
+            nonmax_radius: arguments.nonmax_radius,
+            descriptor_mode: arguments.descriptor_mode.into(),
+            topology_polarity,
+            foreground: ForegroundConfig {
+                ridge_filter: arguments.ridge_foreground,
+                ..ForegroundConfig::default()
+            },
+            ..FeatureConfig::default()
+        },
+    )?;
+    let results = evaluate_topology_expectations(&frames, &expectations);
+    write_topology_eval_outputs(
+        &arguments.output_dir,
+        &arguments.expectations,
+        &frame_paths,
+        topology_polarity,
+        &results,
+    )?;
+    let failures = results.iter().filter(|result| !result.passed).count();
+    println!(
+        "evaluated {} topology expectation(s): {} passed, {} failed",
+        results.len(),
+        results.len().saturating_sub(failures),
+        failures
+    );
+    println!(
+        "wrote {}",
+        arguments.output_dir.join("topology-eval.csv").display()
+    );
+    println!(
+        "wrote {}",
+        arguments
+            .output_dir
+            .join("topology-eval-report.txt")
+            .display()
+    );
+    if failures > 0 {
+        return Err(format!("{failures} topology expectation(s) failed").into());
+    }
     Ok(())
 }
 
@@ -1073,6 +1206,367 @@ fn glob_in_dir(directory: &Path, pattern: &str) -> AppResult<Vec<PathBuf>> {
         }
     }
     Ok(paths)
+}
+
+fn read_topology_expectations(path: &Path) -> AppResult<Vec<TopologyExpectation>> {
+    let contents = fs::read_to_string(path)?;
+    let mut expectations = Vec::new();
+    for (line_index, raw_line) in contents.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line_index == 0 && line.starts_with("case_id,") {
+            continue;
+        }
+        let fields = split_simple_csv_line(line);
+        if fields.len() < 7 {
+            return Err(format!(
+                "{}:{} expected at least 7 CSV fields, got {}",
+                path.display(),
+                line_index + 1,
+                fields.len()
+            )
+            .into());
+        }
+        expectations.push(TopologyExpectation {
+            case_id: fields[0].clone(),
+            frame: fields[1].clone(),
+            kind: parse_topology_kind(&fields[2]).map_err(|message| {
+                format!(
+                    "{}:{} invalid kind: {message}",
+                    path.display(),
+                    line_index + 1
+                )
+            })?,
+            x: fields[3].parse().map_err(|error| {
+                format!(
+                    "{}:{} invalid x coordinate: {error}",
+                    path.display(),
+                    line_index + 1
+                )
+            })?,
+            y: fields[4].parse().map_err(|error| {
+                format!(
+                    "{}:{} invalid y coordinate: {error}",
+                    path.display(),
+                    line_index + 1
+                )
+            })?,
+            tolerance: fields[5].parse().map_err(|error| {
+                format!(
+                    "{}:{} invalid tolerance: {error}",
+                    path.display(),
+                    line_index + 1
+                )
+            })?,
+            expected: parse_topology_expected_status(&fields[6]).map_err(|message| {
+                format!(
+                    "{}:{} invalid expected status: {message}",
+                    path.display(),
+                    line_index + 1
+                )
+            })?,
+            notes: fields.get(7).cloned().unwrap_or_default(),
+        });
+    }
+    Ok(expectations)
+}
+
+fn split_simple_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut chars = line.chars().peekable();
+    let mut quoted = false;
+    while let Some(character) = chars.next() {
+        match character {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                fields.push(field.trim().to_owned());
+                field.clear();
+            }
+            _ => field.push(character),
+        }
+    }
+    fields.push(field.trim().to_owned());
+    fields
+}
+
+fn parse_topology_kind(value: &str) -> Result<RidgeTopologyKind, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "ending" | "endpoint" => Ok(RidgeTopologyKind::Ending),
+        "bifurcation" | "junction" | "branch" => Ok(RidgeTopologyKind::Bifurcation),
+        "gap" => Ok(RidgeTopologyKind::Gap),
+        other => Err(format!("{other:?}; expected ending, bifurcation, or gap")),
+    }
+}
+
+fn parse_topology_expected_status(value: &str) -> Result<TopologyExpectedStatus, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "accepted" | "hard" => Ok(TopologyExpectedStatus::Accepted),
+        "absent" | "missing" => Ok(TopologyExpectedStatus::Absent),
+        "rejected" | "rejection" => Ok(TopologyExpectedStatus::Rejected),
+        "soft" => Ok(TopologyExpectedStatus::Soft),
+        "any" | "present" => Ok(TopologyExpectedStatus::Any),
+        other => Err(format!(
+            "{other:?}; expected accepted, absent, rejected, soft, or any"
+        )),
+    }
+}
+
+fn topology_expected_status_name(value: TopologyExpectedStatus) -> &'static str {
+    match value {
+        TopologyExpectedStatus::Accepted => "accepted",
+        TopologyExpectedStatus::Absent => "absent",
+        TopologyExpectedStatus::Rejected => "rejected",
+        TopologyExpectedStatus::Soft => "soft",
+        TopologyExpectedStatus::Any => "any",
+    }
+}
+
+fn evaluate_topology_expectations(
+    frames: &[FrameInput],
+    expectations: &[TopologyExpectation],
+) -> Vec<TopologyEvalResult> {
+    expectations
+        .iter()
+        .cloned()
+        .map(|expectation| evaluate_topology_expectation(frames, expectation))
+        .collect()
+}
+
+fn evaluate_topology_expectation(
+    frames: &[FrameInput],
+    expectation: TopologyExpectation,
+) -> TopologyEvalResult {
+    let Some(frame_index) = frames
+        .iter()
+        .enumerate()
+        .find_map(|(index, _)| (frame_name(index) == expectation.frame).then_some(index))
+    else {
+        return TopologyEvalResult {
+            expectation,
+            passed: false,
+            hard_matches: 0,
+            rejection_matches: 0,
+            soft_matches: 0,
+            nearest_hard_distance: None,
+            nearest_rejection_distance: None,
+            nearest_soft_distance: None,
+            failure: "frame not found".to_owned(),
+        };
+    };
+    let frame = &frames[frame_index];
+    let hard_distances = frame
+        .topology
+        .iter()
+        .filter(|event| event.kind == expectation.kind)
+        .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
+        .collect::<Vec<_>>();
+    let rejection_distances = if expectation.kind == RidgeTopologyKind::Bifurcation {
+        frame
+            .topology_junction_rejections
+            .iter()
+            .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let soft_distances = frame
+        .topology_soft
+        .iter()
+        .filter(|event| soft_event_matches_hard_kind(event.kind, expectation.kind))
+        .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
+        .collect::<Vec<_>>();
+    let hard_matches = count_within_tolerance(&hard_distances, expectation.tolerance);
+    let rejection_matches = count_within_tolerance(&rejection_distances, expectation.tolerance);
+    let soft_matches = count_within_tolerance(&soft_distances, expectation.tolerance);
+    let nearest_hard_distance = nearest_distance(&hard_distances);
+    let nearest_rejection_distance = nearest_distance(&rejection_distances);
+    let nearest_soft_distance = nearest_distance(&soft_distances);
+    let (passed, failure) = match expectation.expected {
+        TopologyExpectedStatus::Accepted => {
+            if hard_matches > 0 {
+                (true, String::new())
+            } else {
+                (
+                    false,
+                    "no accepted hard topology event within tolerance".to_owned(),
+                )
+            }
+        }
+        TopologyExpectedStatus::Absent => {
+            if hard_matches == 0 {
+                (true, String::new())
+            } else {
+                (
+                    false,
+                    "unexpected accepted hard topology event within tolerance".to_owned(),
+                )
+            }
+        }
+        TopologyExpectedStatus::Rejected => {
+            if hard_matches == 0 && rejection_matches > 0 {
+                (true, String::new())
+            } else if hard_matches > 0 {
+                (
+                    false,
+                    "expected rejection, but hard topology accepted this event".to_owned(),
+                )
+            } else {
+                (false, "no topology rejection within tolerance".to_owned())
+            }
+        }
+        TopologyExpectedStatus::Soft => {
+            if soft_matches > 0 {
+                (true, String::new())
+            } else {
+                (false, "no soft topology event within tolerance".to_owned())
+            }
+        }
+        TopologyExpectedStatus::Any => {
+            if hard_matches + rejection_matches + soft_matches > 0 {
+                (true, String::new())
+            } else {
+                (
+                    false,
+                    "no hard, rejected, or soft event within tolerance".to_owned(),
+                )
+            }
+        }
+    };
+    TopologyEvalResult {
+        expectation,
+        passed,
+        hard_matches,
+        rejection_matches,
+        soft_matches,
+        nearest_hard_distance,
+        nearest_rejection_distance,
+        nearest_soft_distance,
+        failure,
+    }
+}
+
+fn soft_event_matches_hard_kind(soft: SoftTopologyKind, hard: RidgeTopologyKind) -> bool {
+    matches!(
+        (soft, hard),
+        (SoftTopologyKind::Continuation, RidgeTopologyKind::Gap)
+            | (SoftTopologyKind::Junction, RidgeTopologyKind::Bifurcation)
+            | (
+                SoftTopologyKind::BranchAnomaly,
+                RidgeTopologyKind::Bifurcation
+            )
+    )
+}
+
+fn count_within_tolerance(distances: &[f64], tolerance: f64) -> usize {
+    distances
+        .iter()
+        .filter(|distance| **distance <= tolerance)
+        .count()
+}
+
+fn nearest_distance(distances: &[f64]) -> Option<f64> {
+    distances.iter().copied().reduce(f64::min)
+}
+
+fn point_distance(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt()
+}
+
+fn write_topology_eval_outputs(
+    output_dir: &Path,
+    expectations_path: &Path,
+    frame_paths: &[PathBuf],
+    topology_polarity: TopologyPolarity,
+    results: &[TopologyEvalResult],
+) -> AppResult<()> {
+    write_topology_eval_csv(output_dir, results)?;
+    write_topology_eval_report(
+        output_dir,
+        expectations_path,
+        frame_paths,
+        topology_polarity,
+        results,
+    )?;
+    Ok(())
+}
+
+fn write_topology_eval_csv(output_dir: &Path, results: &[TopologyEvalResult]) -> AppResult<()> {
+    let mut csv = String::from(
+        "case_id,frame,kind,x,y,tolerance,expected,passed,hard_matches,rejection_matches,soft_matches,nearest_hard_distance,nearest_rejection_distance,nearest_soft_distance,failure,notes\n",
+    );
+    for result in results {
+        let expectation = &result.expectation;
+        csv.push_str(&format!(
+            "{},{},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{}\n",
+            csv_escape(&expectation.case_id),
+            csv_escape(&expectation.frame),
+            topology_kind_name(expectation.kind),
+            expectation.x,
+            expectation.y,
+            expectation.tolerance,
+            topology_expected_status_name(expectation.expected),
+            yes_no(result.passed),
+            result.hard_matches,
+            result.rejection_matches,
+            result.soft_matches,
+            format_optional_distance(result.nearest_hard_distance),
+            format_optional_distance(result.nearest_rejection_distance),
+            format_optional_distance(result.nearest_soft_distance),
+            csv_escape(&result.failure),
+            csv_escape(&expectation.notes),
+        ));
+    }
+    fs::write(output_dir.join("topology-eval.csv"), csv)?;
+    Ok(())
+}
+
+fn write_topology_eval_report(
+    output_dir: &Path,
+    expectations_path: &Path,
+    frame_paths: &[PathBuf],
+    topology_polarity: TopologyPolarity,
+    results: &[TopologyEvalResult],
+) -> AppResult<()> {
+    let failures = results.iter().filter(|result| !result.passed).count();
+    let mut report = format!(
+        "Topology regression report\n==========================\n\nexpectations: {}\ntopology_polarity: {}\nframes: {}\nexpectations_evaluated: {}\npassed: {}\nfailed: {}\n\noutputs:\n- topology-eval.csv\n- topology-eval-report.txt\n",
+        expectations_path.display(),
+        topology_polarity_name(topology_polarity),
+        frame_paths.len(),
+        results.len(),
+        results.len().saturating_sub(failures),
+        failures,
+    );
+    report.push_str(&program_arguments_report());
+    if failures > 0 {
+        report.push_str("\nfailed_expectations:\n");
+        for result in results.iter().filter(|result| !result.passed) {
+            let expectation = &result.expectation;
+            report.push_str(&format!(
+                "- {} {} {} at ({:.1}, {:.1}) expected {}: {}\n",
+                expectation.case_id,
+                expectation.frame,
+                topology_kind_name(expectation.kind),
+                expectation.x,
+                expectation.y,
+                topology_expected_status_name(expectation.expected),
+                result.failure,
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-eval-report.txt"), report)?;
+    Ok(())
+}
+
+fn format_optional_distance(value: Option<f64>) -> String {
+    value.map_or_else(String::new, |distance| format!("{distance:.2}"))
 }
 
 fn load_frames(paths: &[PathBuf], feature_config: FeatureConfig) -> AppResult<Vec<FrameInput>> {

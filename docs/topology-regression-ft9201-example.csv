@@ -1,0 +1,6 @@
+case_id,frame,kind,x,y,tolerance,expected,notes
+patch016_true_midbottom_bifurcation,patch-016,bifurcation,29,67,4,accepted,Prominent real bifurcation in the lower-middle area.
+patch016_topright_fiction,patch-016,bifurcation,59,16,4,absent,Top-right hard event currently appears visually spurious and should not be accepted long term.
+patch020_prominent_bifurcation,patch-020,bifurcation,29,67,6,any,Known overlapping-feature region with frame 016; exact accepted location may shift with topology tuning.
+patch017_overlap_bifurcation_region,patch-017,bifurcation,18,39,8,any,Approximate bifurcation/overlap evidence region from visual inspection.
+patch018_overlap_bifurcation_region,patch-018,bifurcation,12,43,8,any,Approximate bifurcation/overlap evidence region from visual inspection.
