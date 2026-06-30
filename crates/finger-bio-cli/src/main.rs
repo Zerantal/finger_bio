@@ -20,6 +20,10 @@ enum Command {
     MosaicSim(mosaic::MosaicSimArgs),
     /// Run mosaic simulation for several identities and seeds.
     MosaicBatch(mosaic::MosaicBatchArgs),
+    /// Run deterministic mosaic regression benchmark cases.
+    MosaicBenchmark(mosaic::MosaicBenchmarkArgs),
+    /// Compare deterministic mosaic benchmark output against a baseline.
+    MosaicBaselineCompare(mosaic::MosaicBaselineCompareArgs),
     /// Greedily stitch real captured 64x80 frames into a diagnostic mosaic.
     FrameStitch(frames::FrameStitchArgs),
     /// Evaluate topology extraction against coordinate-based expectations.
@@ -34,6 +38,10 @@ fn main() {
     let result = match Cli::parse().command {
         Command::MosaicSim(arguments) => mosaic::run_sim_command(&arguments),
         Command::MosaicBatch(arguments) => mosaic::run_batch_command(&arguments),
+        Command::MosaicBenchmark(arguments) => mosaic::run_benchmark_command(&arguments),
+        Command::MosaicBaselineCompare(arguments) => {
+            mosaic::run_baseline_compare_command(&arguments)
+        }
         Command::FrameStitch(arguments) => frames::run_frame_stitch_command(&arguments),
         Command::TopologyEval(arguments) => frames::run_topology_eval_command(&arguments),
         Command::FrameVerify(arguments) => frames::run_frame_verify_command(&arguments),

@@ -48,6 +48,16 @@ enum DescriptorChoice {
     Structural,
 }
 
+fn descriptor_choice_name(value: DescriptorChoice) -> &'static str {
+    match value {
+        DescriptorChoice::Random => "random",
+        DescriptorChoice::Context => "context",
+        DescriptorChoice::Hybrid => "hybrid",
+        DescriptorChoice::Profile => "profile",
+        DescriptorChoice::Structural => "structural",
+    }
+}
+
 impl From<DescriptorChoice> for DescriptorMode {
     fn from(value: DescriptorChoice) -> Self {
         match value {
@@ -58,6 +68,25 @@ impl From<DescriptorChoice> for DescriptorMode {
             DescriptorChoice::Structural => Self::Structural,
         }
     }
+}
+
+fn sample_mode_name(value: SampleMode) -> &'static str {
+    match value {
+        SampleMode::Clustered => "clustered",
+        SampleMode::Grid => "grid",
+        SampleMode::Random => "random",
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum MosaicBenchmarkSuite {
+    /// One deterministic case using supplied options plus a stable patch order.
+    Configured,
+    /// Core descriptor-only cases used to catch broad regressions.
+    #[default]
+    Core,
+    /// Run the same deterministic random sampling case across descriptor modes.
+    DescriptorModes,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -291,6 +320,88 @@ pub struct MosaicBatchArgs {
     params: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug, Args)]
+pub struct MosaicBenchmarkArgs {
+    #[command(flatten)]
+    options: MosaicOptions,
+    #[arg(long, default_value = "captures/mosaic-benchmark")]
+    output_dir: PathBuf,
+    #[arg(long)]
+    identity: Vec<String>,
+    #[arg(long, default_value_t = 3)]
+    identities: usize,
+    #[arg(long, default_value_t = 1)]
+    batch_seed: u64,
+    #[arg(long, default_value = "1,2,3")]
+    seeds: String,
+    #[arg(long, value_enum, default_value_t = MosaicBenchmarkSuite::Core)]
+    suite: MosaicBenchmarkSuite,
+    /// Path to TOML configuration file with measurement and acceptance parameters.
+    #[arg(long)]
+    params: Option<PathBuf>,
+    /// Write full per-run mosaic artifacts instead of only benchmark CSV/report.
+    #[arg(long)]
+    run_artifacts: bool,
+    /// Optional aggregate gate: minimum edge precision across all benchmark runs.
+    #[arg(long)]
+    min_edge_precision: Option<f64>,
+    /// Optional aggregate gate: minimum edge recall across all benchmark runs.
+    #[arg(long)]
+    min_edge_recall: Option<f64>,
+    /// Optional aggregate gate: maximum bad accepted edges across all benchmark runs.
+    #[arg(long)]
+    max_bad_accepted_edges: Option<usize>,
+    /// Optional macro gate: minimum mean recoverable component recall.
+    #[arg(long)]
+    min_recoverable_component_recall: Option<f64>,
+    /// Optional macro gate: minimum mean reconstruction IoU.
+    #[arg(long)]
+    min_reconstruction_iou: Option<f64>,
+    /// Optional macro gate: minimum mean qualified patch recall.
+    #[arg(long)]
+    min_qualified_patch_recall: Option<f64>,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct MosaicBaselineCompareArgs {
+    /// Baseline mosaic-benchmark-summary.csv.
+    #[arg(long)]
+    baseline: PathBuf,
+    /// Current mosaic-benchmark-summary.csv to compare.
+    #[arg(long)]
+    current: PathBuf,
+    /// Directory for comparison CSV/report outputs.
+    #[arg(long)]
+    output_dir: PathBuf,
+    /// Maximum allowed bad accepted edge increase, per run and aggregate.
+    #[arg(long, default_value_t = 0)]
+    max_bad_accepted_edge_increase: isize,
+    /// Maximum allowed per-run edge precision drop.
+    #[arg(long, default_value_t = 0.0)]
+    max_edge_precision_drop: f64,
+    /// Maximum allowed per-run edge recall drop.
+    #[arg(long, default_value_t = 0.0)]
+    max_edge_recall_drop: f64,
+    /// Maximum allowed per-run recoverable component recall drop.
+    #[arg(long, default_value_t = 0.0)]
+    max_recoverable_component_recall_drop: f64,
+    /// Maximum allowed per-run reconstruction IoU drop.
+    #[arg(long, default_value_t = 0.0)]
+    max_reconstruction_iou_drop: f64,
+    /// Maximum allowed per-run qualified patch recall drop.
+    #[arg(long, default_value_t = 0.0)]
+    max_qualified_patch_recall_drop: f64,
+    /// Treat graph signature changes as failures instead of diagnostics.
+    #[arg(long)]
+    fail_on_graph_signature_change: bool,
+    /// Do not fail when a baseline run is absent from the current summary.
+    #[arg(long)]
+    allow_missing_runs: bool,
+    /// Do not fail when current summary contains runs absent from the baseline.
+    #[arg(long)]
+    allow_new_runs: bool,
+}
+
 #[derive(Clone, Debug)]
 struct SourceImage {
     path: PathBuf,
@@ -330,6 +441,50 @@ struct SimulationResult {
     runtime_seconds: f64,
 }
 
+#[derive(Clone)]
+struct BenchmarkCase {
+    name: String,
+    options: MosaicOptions,
+}
+
+struct BenchmarkGateResult {
+    name: &'static str,
+    value: f64,
+    threshold: f64,
+    passed: bool,
+}
+
+#[derive(Clone, Debug)]
+struct BenchmarkSummaryRecord {
+    case_name: String,
+    identity: String,
+    seed: u64,
+    run_id: String,
+    graph_signature: String,
+    bad_accepted_edges: isize,
+    edge_precision: f64,
+    edge_recall: f64,
+    recoverable_component_recall: f64,
+    reconstruction_iou: f64,
+    qualified_patch_recall: f64,
+}
+
+#[derive(Clone, Debug)]
+struct BenchmarkComparisonRow {
+    key: String,
+    status: String,
+    baseline: Option<BenchmarkSummaryRecord>,
+    current: Option<BenchmarkSummaryRecord>,
+    bad_accepted_edge_delta: Option<isize>,
+    edge_precision_delta: Option<f64>,
+    edge_recall_delta: Option<f64>,
+    recoverable_component_recall_delta: Option<f64>,
+    reconstruction_iou_delta: Option<f64>,
+    qualified_patch_recall_delta: Option<f64>,
+    graph_signature_changed: bool,
+    failures: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct CoverageMetrics {
     source_capture_coverage: f64,
@@ -367,6 +522,7 @@ pub fn run_sim_command(arguments: &MosaicSimArgs) -> AppResult<()> {
         arguments.seed,
         &arguments.output_dir,
         false,
+        true,
         params.as_ref(),
     )?;
     println!(
@@ -445,6 +601,7 @@ pub fn run_batch_command(arguments: &MosaicBatchArgs) -> AppResult<()> {
             *seed,
             &output,
             true,
+            true,
             params.as_ref(),
         )?;
         let row = summary_row(
@@ -488,6 +645,332 @@ pub fn run_batch_command(arguments: &MosaicBatchArgs) -> AppResult<()> {
             .display()
     );
     Ok(())
+}
+
+pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
+    validate_options(&arguments.options)?;
+    let params = if let Some(params_path) = &arguments.params {
+        Some(crate::stitch::StitchParams::from_file(params_path)?)
+    } else {
+        None
+    };
+    let seeds = parse_seeds(&arguments.seeds)?;
+    let sources = discover_sources(&arguments.options.inputs)?;
+    let identities = select_benchmark_identities(
+        &sources,
+        &arguments.identity,
+        arguments.identities,
+        arguments.batch_seed,
+    );
+    if identities.is_empty() || seeds.is_empty() {
+        return Err("benchmark requires at least one identity and seed".into());
+    }
+    let cases = benchmark_cases(arguments.suite, &arguments.options);
+    fs::create_dir_all(&arguments.output_dir)?;
+    let total = cases.len() * identities.len() * seeds.len();
+    let mut rows = Vec::new();
+    let mut run_index = 0;
+    for case in &cases {
+        for identity in &identities {
+            for seed in &seeds {
+                run_index += 1;
+                let run_id = format!(
+                    "{}__{}__seed-{seed}",
+                    safe_name(&case.name),
+                    safe_name(identity)
+                );
+                let output = arguments.output_dir.join(&run_id);
+                println!(
+                    "[{}/{}] mosaic-benchmark {} {} seed={seed}",
+                    run_index, total, case.name, identity
+                );
+                let result = run_simulation(
+                    &case.options,
+                    Some(identity),
+                    *seed,
+                    &output,
+                    true,
+                    arguments.run_artifacts,
+                    params.as_ref(),
+                )?;
+                let row = summary_row(&run_id, identity, *seed, &output, &result, &case.options);
+                println!(
+                    "  precision={:.3} recall={:.3} bad={} estimated={}/{} largest={} runtime_s={:.2}",
+                    row.edge_precision,
+                    row.edge_recall,
+                    row.bad_accepted_edges,
+                    row.estimated_patches,
+                    row.patches,
+                    row.largest_component,
+                    row.runtime_seconds
+                );
+                rows.push((case.clone(), row));
+            }
+        }
+    }
+    let gates = benchmark_gate_results(arguments, &rows);
+    write_benchmark_outputs(
+        &arguments.output_dir,
+        arguments.suite,
+        &identities,
+        &seeds,
+        &cases,
+        &rows,
+        &gates,
+        arguments.run_artifacts,
+    )?;
+    let failed_gates = gates.iter().filter(|gate| !gate.passed).count();
+    println!(
+        "mosaic benchmark complete: {}",
+        arguments.output_dir.display()
+    );
+    println!("runs: {}", rows.len());
+    println!("failed gates: {failed_gates}");
+    println!(
+        "wrote {}",
+        arguments
+            .output_dir
+            .join("mosaic-benchmark-summary.csv")
+            .display()
+    );
+    if failed_gates > 0 {
+        return Err(format!("{failed_gates} mosaic benchmark gate(s) failed").into());
+    }
+    Ok(())
+}
+
+pub fn run_baseline_compare_command(arguments: &MosaicBaselineCompareArgs) -> AppResult<()> {
+    fs::create_dir_all(&arguments.output_dir)?;
+    let baseline = read_benchmark_summary(&arguments.baseline)?;
+    let current = read_benchmark_summary(&arguments.current)?;
+    let comparisons = compare_benchmark_summaries(arguments, &baseline, &current);
+    write_baseline_compare_outputs(&arguments.output_dir, arguments, &comparisons)?;
+    let failures = comparisons
+        .iter()
+        .filter(|comparison| !comparison.failures.is_empty())
+        .count();
+    println!(
+        "compared {} baseline run(s) with {} current run(s): {} failed",
+        baseline.len(),
+        current.len(),
+        failures
+    );
+    println!(
+        "wrote {}",
+        arguments
+            .output_dir
+            .join("mosaic-baseline-comparison.csv")
+            .display()
+    );
+    if failures > 0 {
+        return Err(format!("{failures} benchmark comparison row(s) failed").into());
+    }
+    Ok(())
+}
+
+fn select_benchmark_identities(
+    sources: &[SourceImage],
+    explicit: &[String],
+    limit: usize,
+    batch_seed: u64,
+) -> Vec<String> {
+    let mut identities = if explicit.is_empty() {
+        let mut values: Vec<_> = group_sources(sources).into_keys().collect();
+        values.sort();
+        values.shuffle(&mut StdRng::seed_from_u64(batch_seed));
+        values.truncate(limit);
+        values
+    } else {
+        explicit.to_vec()
+    };
+    identities.dedup();
+    identities
+}
+
+fn benchmark_cases(suite: MosaicBenchmarkSuite, base: &MosaicOptions) -> Vec<BenchmarkCase> {
+    match suite {
+        MosaicBenchmarkSuite::Configured => vec![BenchmarkCase {
+            name: "configured".to_owned(),
+            options: configured_benchmark_options(base),
+        }],
+        MosaicBenchmarkSuite::Core => vec![
+            BenchmarkCase {
+                name: "random-hybrid".to_owned(),
+                options: benchmark_case_options(
+                    base,
+                    Some(SampleMode::Random),
+                    Some(DescriptorChoice::Hybrid),
+                    base.patches.or(Some(20)),
+                    0,
+                ),
+            },
+            BenchmarkCase {
+                name: "random-structural".to_owned(),
+                options: benchmark_case_options(
+                    base,
+                    Some(SampleMode::Random),
+                    Some(DescriptorChoice::Structural),
+                    base.patches.or(Some(20)),
+                    1,
+                ),
+            },
+            BenchmarkCase {
+                name: "grid-hybrid".to_owned(),
+                options: benchmark_case_options(
+                    base,
+                    Some(SampleMode::Grid),
+                    Some(DescriptorChoice::Hybrid),
+                    base.patches.or(Some(20)),
+                    2,
+                ),
+            },
+        ],
+        MosaicBenchmarkSuite::DescriptorModes => [
+            DescriptorChoice::Random,
+            DescriptorChoice::Context,
+            DescriptorChoice::Hybrid,
+            DescriptorChoice::Profile,
+            DescriptorChoice::Structural,
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, descriptor_mode)| BenchmarkCase {
+            name: format!("random-{}", descriptor_choice_name(*descriptor_mode)),
+            options: benchmark_case_options(
+                base,
+                Some(SampleMode::Random),
+                Some(*descriptor_mode),
+                base.patches.or(Some(20)),
+                index as u64,
+            ),
+        })
+        .collect(),
+    }
+}
+
+fn configured_benchmark_options(base: &MosaicOptions) -> MosaicOptions {
+    let mut options = base.clone();
+    if options.patch_order_seed.is_none() {
+        options.patch_order_seed = Some(0xB3A5_EED0_u64);
+    }
+    options
+}
+
+fn benchmark_case_options(
+    base: &MosaicOptions,
+    sample_mode: Option<SampleMode>,
+    descriptor_mode: Option<DescriptorChoice>,
+    patches: Option<usize>,
+    order_offset: u64,
+) -> MosaicOptions {
+    let mut options = base.clone();
+    if let Some(sample_mode) = sample_mode {
+        options.sample_mode = sample_mode;
+    }
+    if let Some(descriptor_mode) = descriptor_mode {
+        options.descriptor_mode = descriptor_mode;
+    }
+    if let Some(patches) = patches {
+        options.patches = Some(patches);
+    }
+    options.image_assisted = false;
+    options.no_descriptor_visuals = true;
+    options.descriptor_visuals = false;
+    if options.patch_order_seed.is_none() {
+        options.patch_order_seed = Some(0xB3A5_EED0_u64 + order_offset);
+    }
+    options
+}
+
+fn benchmark_gate_results(
+    arguments: &MosaicBenchmarkArgs,
+    rows: &[(BenchmarkCase, SummaryRow)],
+) -> Vec<BenchmarkGateResult> {
+    let mut gates = Vec::new();
+    let correct_total = rows
+        .iter()
+        .map(|(_, row)| row.correct_accepted_edges)
+        .sum::<usize>();
+    let bad_total = rows
+        .iter()
+        .map(|(_, row)| row.bad_accepted_edges)
+        .sum::<usize>();
+    let overlapping_total = rows
+        .iter()
+        .map(|(_, row)| row.overlapping_pairs)
+        .sum::<usize>();
+    if let Some(threshold) = arguments.min_edge_precision {
+        let value = safe_ratio(correct_total as f64, (correct_total + bad_total) as f64);
+        gates.push(BenchmarkGateResult {
+            name: "min_edge_precision",
+            value,
+            threshold,
+            passed: value >= threshold,
+        });
+    }
+    if let Some(threshold) = arguments.min_edge_recall {
+        let value = safe_ratio(correct_total as f64, overlapping_total as f64);
+        gates.push(BenchmarkGateResult {
+            name: "min_edge_recall",
+            value,
+            threshold,
+            passed: value >= threshold,
+        });
+    }
+    if let Some(threshold) = arguments.max_bad_accepted_edges {
+        let value = bad_total as f64;
+        gates.push(BenchmarkGateResult {
+            name: "max_bad_accepted_edges",
+            value,
+            threshold: threshold as f64,
+            passed: bad_total <= threshold,
+        });
+    }
+    if let Some(threshold) = arguments.min_recoverable_component_recall {
+        let value = rows
+            .iter()
+            .map(|(_, row)| row.recoverable_component_recall)
+            .sum::<f64>()
+            / rows.len().max(1) as f64;
+        gates.push(BenchmarkGateResult {
+            name: "min_recoverable_component_recall",
+            value,
+            threshold,
+            passed: value >= threshold,
+        });
+    }
+    if let Some(threshold) = arguments.min_reconstruction_iou {
+        let value = rows
+            .iter()
+            .map(|(_, row)| row.coverage.reconstruction_iou)
+            .sum::<f64>()
+            / rows.len().max(1) as f64;
+        gates.push(BenchmarkGateResult {
+            name: "min_reconstruction_iou",
+            value,
+            threshold,
+            passed: value >= threshold,
+        });
+    }
+    if let Some(threshold) = arguments.min_qualified_patch_recall {
+        let value = rows
+            .iter()
+            .map(|(_, row)| {
+                safe_ratio(
+                    row.coverage.placed_qualified_patches as f64,
+                    row.coverage.qualified_patches as f64,
+                )
+            })
+            .sum::<f64>()
+            / rows.len().max(1) as f64;
+        gates.push(BenchmarkGateResult {
+            name: "min_qualified_patch_recall",
+            value,
+            threshold,
+            passed: value >= threshold,
+        });
+    }
+    gates
 }
 
 fn validate_options(options: &MosaicOptions) -> AppResult<()> {
@@ -539,6 +1022,7 @@ fn run_simulation(
     seed: u64,
     output_dir: &Path,
     batch_defaults: bool,
+    write_outputs: bool,
     params: Option<&crate::stitch::StitchParams>,
 ) -> AppResult<SimulationResult> {
     let started = Instant::now();
@@ -664,7 +1148,9 @@ fn run_simulation(
         graph_signature,
         runtime_seconds: started.elapsed().as_secs_f64(),
     };
-    write_run_outputs(output_dir, &result, options, batch_defaults)?;
+    if write_outputs {
+        write_run_outputs(output_dir, &result, options, batch_defaults)?;
+    }
     Ok(result)
 }
 
@@ -2341,6 +2827,569 @@ fn write_batch_outputs(
     );
     fs::write(output.join("mosaic-batch-report.txt"), report)?;
     Ok(())
+}
+
+fn write_benchmark_outputs(
+    output: &Path,
+    suite: MosaicBenchmarkSuite,
+    identities: &[String],
+    seeds: &[u64],
+    cases: &[BenchmarkCase],
+    rows: &[(BenchmarkCase, SummaryRow)],
+    gates: &[BenchmarkGateResult],
+    run_artifacts: bool,
+) -> AppResult<()> {
+    write_benchmark_summary_csv(output, rows)?;
+    write_benchmark_gates_csv(output, gates)?;
+    let correct_total = rows
+        .iter()
+        .map(|(_, row)| row.correct_accepted_edges)
+        .sum::<usize>();
+    let bad_total = rows
+        .iter()
+        .map(|(_, row)| row.bad_accepted_edges)
+        .sum::<usize>();
+    let overlapping_total = rows
+        .iter()
+        .map(|(_, row)| row.overlapping_pairs)
+        .sum::<usize>();
+    let failed_gates = gates.iter().filter(|gate| !gate.passed).count();
+    let report = format!(
+        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
+        benchmark_suite_name(suite),
+        rows.len(),
+        cases.len(),
+        identities.join(","),
+        seeds
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        yes_no(run_artifacts),
+        correct_total,
+        bad_total,
+        overlapping_total,
+        safe_ratio(correct_total as f64, (correct_total + bad_total) as f64),
+        safe_ratio(correct_total as f64, overlapping_total as f64),
+        rows.iter()
+            .map(|(_, row)| row.recoverable_component_recall)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
+        rows.iter()
+            .map(|(_, row)| row.coverage.reconstruction_iou)
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
+        rows.iter()
+            .map(|(_, row)| {
+                safe_ratio(
+                    row.coverage.placed_qualified_patches as f64,
+                    row.coverage.qualified_patches as f64,
+                )
+            })
+            .sum::<f64>()
+            / rows.len().max(1) as f64,
+        failed_gates,
+        program_arguments_report(),
+        benchmark_case_report(cases),
+        if run_artifacts {
+            "- <case>__<identity>__seed-<seed>/mosaic-report.txt\n- <case>__<identity>__seed-<seed>/pairwise-matches.csv"
+        } else {
+            ""
+        },
+    );
+    fs::write(output.join("mosaic-benchmark-report.txt"), report)?;
+    Ok(())
+}
+
+fn write_benchmark_summary_csv(
+    output: &Path,
+    rows: &[(BenchmarkCase, SummaryRow)],
+) -> AppResult<()> {
+    let mut csv = String::from(
+        "case,run_id,identity,seed,output_dir,evidence_mode,graph_signature,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,correct_accepted_edges,bad_accepted_edges,overlapping_pairs,edge_precision,edge_recall,ground_truth_largest_component,correct_largest_component,recoverable_component_recall,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
+    );
+    for (case, row) in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{:016x},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{},{:.4},{},{},{},{},{},{},{},{},{},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
+            csv_escape(&case.name),
+            csv_escape(&row.run_id),
+            csv_escape(&row.identity),
+            row.seed,
+            csv_escape(&row.output_dir.display().to_string()),
+            if case.options.image_assisted { "image-assisted-legacy" } else { "descriptor-only" },
+            row.graph_signature,
+            row.patches,
+            row.pairwise_edges,
+            row.accepted_edges,
+            row.expanded_edges,
+            row.provisional_edges,
+            row.correct_accepted_edges,
+            row.bad_accepted_edges,
+            row.overlapping_pairs,
+            row.edge_precision,
+            row.edge_recall,
+            row.ground_truth_largest_component,
+            row.correct_largest_component,
+            row.recoverable_component_recall,
+            row.estimated_patches,
+            row.linked_estimated_patches,
+            row.components,
+            row.nontrivial_components,
+            row.largest_component,
+            optional_decimal(row.mean_angle_error),
+            optional_decimal(row.max_angle_error),
+            optional_decimal(row.mean_translation_error),
+            optional_decimal(row.max_translation_error),
+            row.runtime_seconds,
+            row.coverage.source_capture_coverage,
+            row.coverage.source_placed_coverage,
+            row.coverage.recoverable_coverage,
+            row.coverage.reconstruction_iou,
+            row.coverage.placement_precision,
+            row.coverage.largest_component_foreground_ratio,
+            row.coverage.qualified_patches,
+            row.coverage.placed_qualified_patches,
+            safe_ratio(
+                row.coverage.placed_qualified_patches as f64,
+                row.coverage.qualified_patches as f64,
+            ),
+        ));
+    }
+    fs::write(output.join("mosaic-benchmark-summary.csv"), csv)?;
+    Ok(())
+}
+
+fn write_benchmark_gates_csv(output: &Path, gates: &[BenchmarkGateResult]) -> AppResult<()> {
+    let mut csv = String::from("gate,value,threshold,passed\n");
+    for gate in gates {
+        csv.push_str(&format!(
+            "{},{:.4},{:.4},{}\n",
+            gate.name,
+            gate.value,
+            gate.threshold,
+            yes_no(gate.passed),
+        ));
+    }
+    fs::write(output.join("mosaic-benchmark-gates.csv"), csv)?;
+    Ok(())
+}
+
+fn benchmark_case_report(cases: &[BenchmarkCase]) -> String {
+    cases
+        .iter()
+        .map(|case| {
+            format!(
+                "- {}: sample_mode={} descriptor_mode={} patches={} patch_order_seed={}\n",
+                case.name,
+                sample_mode_name(case.options.sample_mode),
+                descriptor_choice_name(case.options.descriptor_mode),
+                case.options
+                    .patches
+                    .map_or_else(String::new, |value| value.to_string()),
+                case.options
+                    .patch_order_seed
+                    .map_or_else(String::new, |value| value.to_string()),
+            )
+        })
+        .collect()
+}
+
+fn benchmark_suite_name(value: MosaicBenchmarkSuite) -> &'static str {
+    match value {
+        MosaicBenchmarkSuite::Configured => "configured",
+        MosaicBenchmarkSuite::Core => "core",
+        MosaicBenchmarkSuite::DescriptorModes => "descriptor-modes",
+    }
+}
+
+fn read_benchmark_summary(path: &Path) -> AppResult<Vec<BenchmarkSummaryRecord>> {
+    let contents = fs::read_to_string(path)?;
+    let mut lines = contents.lines().filter(|line| !line.trim().is_empty());
+    let header = lines
+        .next()
+        .ok_or_else(|| format!("empty benchmark summary: {}", path.display()))?;
+    let headers = split_csv_line(header);
+    let mut records = Vec::new();
+    for (line_index, line) in lines.enumerate() {
+        let fields = split_csv_line(line);
+        records.push(BenchmarkSummaryRecord {
+            case_name: csv_field(path, line_index + 2, &headers, &fields, "case")?.to_owned(),
+            identity: csv_field(path, line_index + 2, &headers, &fields, "identity")?.to_owned(),
+            seed: csv_field(path, line_index + 2, &headers, &fields, "seed")?.parse()?,
+            run_id: csv_field(path, line_index + 2, &headers, &fields, "run_id")?.to_owned(),
+            graph_signature: csv_field(path, line_index + 2, &headers, &fields, "graph_signature")?
+                .to_owned(),
+            bad_accepted_edges: csv_field(
+                path,
+                line_index + 2,
+                &headers,
+                &fields,
+                "bad_accepted_edges",
+            )?
+            .parse()?,
+            edge_precision: csv_field(path, line_index + 2, &headers, &fields, "edge_precision")?
+                .parse()?,
+            edge_recall: csv_field(path, line_index + 2, &headers, &fields, "edge_recall")?
+                .parse()?,
+            recoverable_component_recall: csv_field(
+                path,
+                line_index + 2,
+                &headers,
+                &fields,
+                "recoverable_component_recall",
+            )?
+            .parse()?,
+            reconstruction_iou: csv_field(
+                path,
+                line_index + 2,
+                &headers,
+                &fields,
+                "reconstruction_iou",
+            )?
+            .parse()?,
+            qualified_patch_recall: csv_field(
+                path,
+                line_index + 2,
+                &headers,
+                &fields,
+                "qualified_patch_recall",
+            )?
+            .parse()?,
+        });
+    }
+    Ok(records)
+}
+
+fn csv_field<'a>(
+    path: &Path,
+    line_number: usize,
+    headers: &[String],
+    fields: &'a [String],
+    name: &str,
+) -> AppResult<&'a str> {
+    let index = headers
+        .iter()
+        .position(|header| header == name)
+        .ok_or_else(|| format!("{} missing required column {name:?}", path.display()))?;
+    fields.get(index).map(String::as_str).ok_or_else(|| {
+        format!(
+            "{}:{} missing value for required column {name:?}",
+            path.display(),
+            line_number
+        )
+        .into()
+    })
+}
+
+fn split_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut chars = line.chars().peekable();
+    let mut quoted = false;
+    while let Some(character) = chars.next() {
+        match character {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                fields.push(field.trim().to_owned());
+                field.clear();
+            }
+            _ => field.push(character),
+        }
+    }
+    fields.push(field.trim().to_owned());
+    fields
+}
+
+fn compare_benchmark_summaries(
+    arguments: &MosaicBaselineCompareArgs,
+    baseline: &[BenchmarkSummaryRecord],
+    current: &[BenchmarkSummaryRecord],
+) -> Vec<BenchmarkComparisonRow> {
+    let mut baseline_by_key = HashMap::new();
+    for record in baseline {
+        baseline_by_key.insert(benchmark_record_key(record), record.clone());
+    }
+    let mut current_by_key = HashMap::new();
+    for record in current {
+        current_by_key.insert(benchmark_record_key(record), record.clone());
+    }
+    let mut keys = baseline_by_key.keys().cloned().collect::<Vec<_>>();
+    for key in current_by_key.keys() {
+        if !baseline_by_key.contains_key(key) {
+            keys.push(key.clone());
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    let baseline_bad_total = baseline
+        .iter()
+        .map(|record| record.bad_accepted_edges)
+        .sum::<isize>();
+    let current_bad_total = current
+        .iter()
+        .map(|record| record.bad_accepted_edges)
+        .sum::<isize>();
+    let aggregate_bad_delta = current_bad_total - baseline_bad_total;
+    keys.into_iter()
+        .map(|key| {
+            let baseline_record = baseline_by_key.get(&key).cloned();
+            let current_record = current_by_key.get(&key).cloned();
+            compare_benchmark_record_pair(
+                arguments,
+                key,
+                baseline_record,
+                current_record,
+                aggregate_bad_delta,
+            )
+        })
+        .collect()
+}
+
+fn compare_benchmark_record_pair(
+    arguments: &MosaicBaselineCompareArgs,
+    key: String,
+    baseline: Option<BenchmarkSummaryRecord>,
+    current: Option<BenchmarkSummaryRecord>,
+    aggregate_bad_delta: isize,
+) -> BenchmarkComparisonRow {
+    let mut failures = Vec::new();
+    let mut status = "matched".to_owned();
+    let (
+        bad_accepted_edge_delta,
+        edge_precision_delta,
+        edge_recall_delta,
+        recoverable_component_recall_delta,
+        reconstruction_iou_delta,
+        qualified_patch_recall_delta,
+        graph_signature_changed,
+    ) = if let (Some(baseline), Some(current)) = (&baseline, &current) {
+        let graph_signature_changed = baseline.graph_signature != current.graph_signature;
+        if aggregate_bad_delta > arguments.max_bad_accepted_edge_increase {
+            failures.push(format!(
+                "aggregate bad accepted edge increase {aggregate_bad_delta} exceeds allowed {}",
+                arguments.max_bad_accepted_edge_increase
+            ));
+        }
+        let bad_delta = current.bad_accepted_edges - baseline.bad_accepted_edges;
+        if bad_delta > arguments.max_bad_accepted_edge_increase {
+            failures.push(format!(
+                "bad accepted edges increased by {bad_delta}, allowed {}",
+                arguments.max_bad_accepted_edge_increase
+            ));
+        }
+        let precision_delta = current.edge_precision - baseline.edge_precision;
+        check_metric_drop(
+            &mut failures,
+            "edge_precision",
+            precision_delta,
+            arguments.max_edge_precision_drop,
+        );
+        let recall_delta = current.edge_recall - baseline.edge_recall;
+        check_metric_drop(
+            &mut failures,
+            "edge_recall",
+            recall_delta,
+            arguments.max_edge_recall_drop,
+        );
+        let recoverable_delta =
+            current.recoverable_component_recall - baseline.recoverable_component_recall;
+        check_metric_drop(
+            &mut failures,
+            "recoverable_component_recall",
+            recoverable_delta,
+            arguments.max_recoverable_component_recall_drop,
+        );
+        let iou_delta = current.reconstruction_iou - baseline.reconstruction_iou;
+        check_metric_drop(
+            &mut failures,
+            "reconstruction_iou",
+            iou_delta,
+            arguments.max_reconstruction_iou_drop,
+        );
+        let qualified_delta = current.qualified_patch_recall - baseline.qualified_patch_recall;
+        check_metric_drop(
+            &mut failures,
+            "qualified_patch_recall",
+            qualified_delta,
+            arguments.max_qualified_patch_recall_drop,
+        );
+        if arguments.fail_on_graph_signature_change && graph_signature_changed {
+            failures.push("graph signature changed".to_owned());
+        }
+        (
+            Some(bad_delta),
+            Some(precision_delta),
+            Some(recall_delta),
+            Some(recoverable_delta),
+            Some(iou_delta),
+            Some(qualified_delta),
+            graph_signature_changed,
+        )
+    } else {
+        match (&baseline, &current) {
+            (Some(_), None) => {
+                status = "missing-current".to_owned();
+                if !arguments.allow_missing_runs {
+                    failures.push("baseline run missing from current summary".to_owned());
+                }
+            }
+            (None, Some(_)) => {
+                status = "new-current".to_owned();
+                if !arguments.allow_new_runs {
+                    failures.push("current run missing from baseline summary".to_owned());
+                }
+            }
+            (None, None) => unreachable!("comparison key must have at least one side"),
+            (Some(_), Some(_)) => unreachable!("matched case handled above"),
+        }
+        (None, None, None, None, None, None, false)
+    };
+    BenchmarkComparisonRow {
+        key,
+        status,
+        baseline,
+        current,
+        bad_accepted_edge_delta,
+        edge_precision_delta,
+        edge_recall_delta,
+        recoverable_component_recall_delta,
+        reconstruction_iou_delta,
+        qualified_patch_recall_delta,
+        graph_signature_changed,
+        failures,
+    }
+}
+
+fn check_metric_drop(failures: &mut Vec<String>, name: &str, delta: f64, allowed_drop: f64) {
+    if delta < -allowed_drop {
+        failures.push(format!(
+            "{name} dropped by {:.4}, allowed {:.4}",
+            -delta, allowed_drop
+        ));
+    }
+}
+
+fn benchmark_record_key(record: &BenchmarkSummaryRecord) -> String {
+    format!("{}|{}|{}", record.case_name, record.identity, record.seed)
+}
+
+fn write_baseline_compare_outputs(
+    output: &Path,
+    arguments: &MosaicBaselineCompareArgs,
+    rows: &[BenchmarkComparisonRow],
+) -> AppResult<()> {
+    write_baseline_compare_csv(output, rows)?;
+    write_baseline_compare_report(output, arguments, rows)?;
+    Ok(())
+}
+
+fn write_baseline_compare_csv(output: &Path, rows: &[BenchmarkComparisonRow]) -> AppResult<()> {
+    let mut csv = String::from(
+        "key,status,baseline_run_id,current_run_id,baseline_graph_signature,current_graph_signature,graph_signature_changed,baseline_bad_accepted_edges,current_bad_accepted_edges,bad_accepted_edge_delta,edge_precision_delta,edge_recall_delta,recoverable_component_recall_delta,reconstruction_iou_delta,qualified_patch_recall_delta,passed,failures\n",
+    );
+    for row in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            csv_escape(&row.key),
+            csv_escape(&row.status),
+            csv_escape(&optional_record_text(&row.baseline, |record| &record.run_id)),
+            csv_escape(&optional_record_text(&row.current, |record| &record.run_id)),
+            csv_escape(&optional_record_text(&row.baseline, |record| {
+                &record.graph_signature
+            })),
+            csv_escape(&optional_record_text(&row.current, |record| {
+                &record.graph_signature
+            })),
+            yes_no(row.graph_signature_changed),
+            row.baseline
+                .as_ref()
+                .map_or_else(String::new, |record| record.bad_accepted_edges.to_string()),
+            row.current
+                .as_ref()
+                .map_or_else(String::new, |record| record.bad_accepted_edges.to_string()),
+            optional_signed_integer(row.bad_accepted_edge_delta),
+            optional_delta(row.edge_precision_delta),
+            optional_delta(row.edge_recall_delta),
+            optional_delta(row.recoverable_component_recall_delta),
+            optional_delta(row.reconstruction_iou_delta),
+            optional_delta(row.qualified_patch_recall_delta),
+            yes_no(row.failures.is_empty()),
+            csv_escape(&row.failures.join("; ")),
+        ));
+    }
+    fs::write(output.join("mosaic-baseline-comparison.csv"), csv)?;
+    Ok(())
+}
+
+fn write_baseline_compare_report(
+    output: &Path,
+    arguments: &MosaicBaselineCompareArgs,
+    rows: &[BenchmarkComparisonRow],
+) -> AppResult<()> {
+    let failures = rows.iter().filter(|row| !row.failures.is_empty()).count();
+    let matched = rows.iter().filter(|row| row.status == "matched").count();
+    let missing = rows
+        .iter()
+        .filter(|row| row.status == "missing-current")
+        .count();
+    let new = rows
+        .iter()
+        .filter(|row| row.status == "new-current")
+        .count();
+    let graph_changed = rows
+        .iter()
+        .filter(|row| row.graph_signature_changed)
+        .count();
+    let mut report = format!(
+        "Mosaic benchmark baseline comparison\n====================================\n\nbaseline: {}\ncurrent: {}\nrows: {}\nmatched: {}\nmissing_current: {}\nnew_current: {}\ngraph_signature_changed: {}\nfailed_rows: {}\n\nthresholds:\n- max_bad_accepted_edge_increase: {}\n- max_edge_precision_drop: {:.4}\n- max_edge_recall_drop: {:.4}\n- max_recoverable_component_recall_drop: {:.4}\n- max_reconstruction_iou_drop: {:.4}\n- max_qualified_patch_recall_drop: {:.4}\n- fail_on_graph_signature_change: {}\n- allow_missing_runs: {}\n- allow_new_runs: {}\n{}\noutputs:\n- mosaic-baseline-comparison.csv\n- mosaic-baseline-comparison-report.txt\n",
+        arguments.baseline.display(),
+        arguments.current.display(),
+        rows.len(),
+        matched,
+        missing,
+        new,
+        graph_changed,
+        failures,
+        arguments.max_bad_accepted_edge_increase,
+        arguments.max_edge_precision_drop,
+        arguments.max_edge_recall_drop,
+        arguments.max_recoverable_component_recall_drop,
+        arguments.max_reconstruction_iou_drop,
+        arguments.max_qualified_patch_recall_drop,
+        yes_no(arguments.fail_on_graph_signature_change),
+        yes_no(arguments.allow_missing_runs),
+        yes_no(arguments.allow_new_runs),
+        program_arguments_report(),
+    );
+    if failures > 0 {
+        report.push_str("\nfailed_rows:\n");
+        for row in rows.iter().filter(|row| !row.failures.is_empty()) {
+            report.push_str(&format!("- {}: {}\n", row.key, row.failures.join("; ")));
+        }
+    }
+    fs::write(output.join("mosaic-baseline-comparison-report.txt"), report)?;
+    Ok(())
+}
+
+fn optional_record_text<T>(record: &Option<BenchmarkSummaryRecord>, value: T) -> String
+where
+    T: Fn(&BenchmarkSummaryRecord) -> &str,
+{
+    record
+        .as_ref()
+        .map_or_else(String::new, |record| value(record).to_owned())
+}
+
+fn optional_signed_integer(value: Option<isize>) -> String {
+    value.map_or_else(String::new, |value| value.to_string())
+}
+
+fn optional_delta(value: Option<f64>) -> String {
+    value.map_or_else(String::new, |value| format!("{value:.4}"))
 }
 
 fn min_median_max(values: &[usize]) -> String {
