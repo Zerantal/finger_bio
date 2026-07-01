@@ -336,6 +336,9 @@ pub struct MosaicBenchmarkArgs {
     seeds: String,
     #[arg(long, value_enum, default_value_t = MosaicBenchmarkSuite::Core)]
     suite: MosaicBenchmarkSuite,
+    /// Number of independent benchmark runs to execute concurrently.
+    #[arg(long, default_value_t = 1)]
+    benchmark_jobs: usize,
     /// Path to TOML configuration file with measurement and acceptance parameters.
     #[arg(long)]
     params: Option<PathBuf>,
@@ -452,6 +455,17 @@ struct BenchmarkGateResult {
     value: f64,
     threshold: f64,
     passed: bool,
+}
+
+#[derive(Clone)]
+struct BenchmarkRunSpec {
+    index: usize,
+    total: usize,
+    case: BenchmarkCase,
+    identity: String,
+    seed: u64,
+    run_id: String,
+    output: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -649,6 +663,9 @@ pub fn run_batch_command(arguments: &MosaicBatchArgs) -> AppResult<()> {
 
 pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
     validate_options(&arguments.options)?;
+    if arguments.benchmark_jobs == 0 {
+        return Err("benchmark-jobs must be positive".into());
+    }
     let params = if let Some(params_path) = &arguments.params {
         Some(crate::stitch::StitchParams::from_file(params_path)?)
     } else {
@@ -667,47 +684,21 @@ pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
     }
     let cases = benchmark_cases(arguments.suite, &arguments.options);
     fs::create_dir_all(&arguments.output_dir)?;
-    let total = cases.len() * identities.len() * seeds.len();
-    let mut rows = Vec::new();
-    let mut run_index = 0;
-    for case in &cases {
-        for identity in &identities {
-            for seed in &seeds {
-                run_index += 1;
-                let run_id = format!(
-                    "{}__{}__seed-{seed}",
-                    safe_name(&case.name),
-                    safe_name(identity)
-                );
-                let output = arguments.output_dir.join(&run_id);
-                println!(
-                    "[{}/{}] mosaic-benchmark {} {} seed={seed}",
-                    run_index, total, case.name, identity
-                );
-                let result = run_simulation(
-                    &case.options,
-                    Some(identity),
-                    *seed,
-                    &output,
-                    true,
-                    arguments.run_artifacts,
-                    params.as_ref(),
-                )?;
-                let row = summary_row(&run_id, identity, *seed, &output, &result, &case.options);
-                println!(
-                    "  precision={:.3} recall={:.3} bad={} estimated={}/{} largest={} runtime_s={:.2}",
-                    row.edge_precision,
-                    row.edge_recall,
-                    row.bad_accepted_edges,
-                    row.estimated_patches,
-                    row.patches,
-                    row.largest_component,
-                    row.runtime_seconds
-                );
-                rows.push((case.clone(), row));
-            }
-        }
-    }
+    let run_specs = benchmark_run_specs(&arguments.output_dir, &cases, &identities, &seeds);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(arguments.benchmark_jobs)
+        .build()?;
+    let mut indexed_rows = pool.install(|| {
+        run_specs
+            .par_iter()
+            .map(|spec| run_benchmark_spec(spec, arguments.run_artifacts, params.as_ref()))
+            .collect::<AppResult<Vec<_>>>()
+    })?;
+    indexed_rows.sort_by_key(|(index, _, _)| *index);
+    let rows = indexed_rows
+        .into_iter()
+        .map(|(_, case, row)| (case, row))
+        .collect::<Vec<_>>();
     let gates = benchmark_gate_results(arguments, &rows);
     write_benchmark_outputs(
         &arguments.output_dir,
@@ -718,6 +709,7 @@ pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
         &rows,
         &gates,
         arguments.run_artifacts,
+        arguments.benchmark_jobs,
     )?;
     let failed_gates = gates.iter().filter(|gate| !gate.passed).count();
     println!(
@@ -766,6 +758,81 @@ pub fn run_baseline_compare_command(arguments: &MosaicBaselineCompareArgs) -> Ap
         return Err(format!("{failures} benchmark comparison row(s) failed").into());
     }
     Ok(())
+}
+
+fn benchmark_run_specs(
+    output_dir: &Path,
+    cases: &[BenchmarkCase],
+    identities: &[String],
+    seeds: &[u64],
+) -> Vec<BenchmarkRunSpec> {
+    let total = cases.len() * identities.len() * seeds.len();
+    let mut specs = Vec::with_capacity(total);
+    for case in cases {
+        for identity in identities {
+            for seed in seeds {
+                let run_id = format!(
+                    "{}__{}__seed-{seed}",
+                    safe_name(&case.name),
+                    safe_name(identity)
+                );
+                specs.push(BenchmarkRunSpec {
+                    index: specs.len(),
+                    total,
+                    case: case.clone(),
+                    identity: identity.clone(),
+                    seed: *seed,
+                    output: output_dir.join(&run_id),
+                    run_id,
+                });
+            }
+        }
+    }
+    specs
+}
+
+fn run_benchmark_spec(
+    spec: &BenchmarkRunSpec,
+    run_artifacts: bool,
+    params: Option<&crate::stitch::StitchParams>,
+) -> AppResult<(usize, BenchmarkCase, SummaryRow)> {
+    println!(
+        "[{}/{}] mosaic-benchmark {} {} seed={}",
+        spec.index + 1,
+        spec.total,
+        spec.case.name,
+        spec.identity,
+        spec.seed
+    );
+    let result = run_simulation(
+        &spec.case.options,
+        Some(&spec.identity),
+        spec.seed,
+        &spec.output,
+        true,
+        run_artifacts,
+        params,
+    )?;
+    let row = summary_row(
+        &spec.run_id,
+        &spec.identity,
+        spec.seed,
+        &spec.output,
+        &result,
+        &spec.case.options,
+    );
+    println!(
+        "  [{}] precision={:.3} recall={:.3} bad={} estimated={}/{} largest={} runtime_s={:.2}",
+        spec.run_id,
+        row.edge_precision,
+        row.edge_recall,
+        row.bad_accepted_edges,
+        row.estimated_patches,
+        row.patches,
+        row.largest_component,
+        row.runtime_seconds
+    );
+    Ok((spec.index, spec.case.clone(), row))
 }
 
 fn select_benchmark_identities(
@@ -2838,6 +2905,7 @@ fn write_benchmark_outputs(
     rows: &[(BenchmarkCase, SummaryRow)],
     gates: &[BenchmarkGateResult],
     run_artifacts: bool,
+    benchmark_jobs: usize,
 ) -> AppResult<()> {
     write_benchmark_summary_csv(output, rows)?;
     write_benchmark_gates_csv(output, gates)?;
@@ -2855,7 +2923,7 @@ fn write_benchmark_outputs(
         .sum::<usize>();
     let failed_gates = gates.iter().filter(|gate| !gate.passed).count();
     let report = format!(
-        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
+        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nbenchmark_jobs: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
         benchmark_suite_name(suite),
         rows.len(),
         cases.len(),
@@ -2865,6 +2933,7 @@ fn write_benchmark_outputs(
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(","),
+        benchmark_jobs,
         yes_no(run_artifacts),
         correct_total,
         bad_total,
