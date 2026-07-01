@@ -76,8 +76,8 @@ flowchart TD
     C --> D["All frame pairs"]
     D --> E["Descriptor matching + RANSAC<br/>similarity hypotheses"]
     E --> E1["output: hypothesis-pairwise.csv<br/>output: hypothesis-inliers.csv"]
-    E --> F["Topology support audit<br/>hard events + soft events under each transform"]
-    F --> F1["output: topology-pairwise.csv<br/>output: hypothesis-soft-matches.csv"]
+    E --> F["Topology support audit<br/>hard events + endpoints + soft events under each transform"]
+    F --> F1["output: topology-pairwise.csv<br/>output: hypothesis-soft-matches.csv<br/>output: hypothesis-endpoint-matches.csv"]
     E --> G["Edge measurement and acceptance<br/>descriptor-only for real captures"]
     F --> G
     G --> G1["output: pairwise-matches.csv"]
@@ -110,11 +110,13 @@ flowchart TD
     F --> F1["inliers<br/>avg_hamming<br/>residual_rms<br/>orientation_rms_deg<br/>pair_distance_rms<br/>quality"]
     F1 --> G["Best edge record"]
     G --> G1["output: pairwise-matches.csv"]
-    D --> H["Apply transform to hard topology events"]
-    H --> H1["output: topology-pairwise.csv<br/>ending/bifurcation/gap support"]
+    D --> H["Apply transform to hard topology events and endpoints"]
+    H --> H1["output: topology-pairwise.csv<br/>ending/bifurcation/gap/ordinary-endpoint support"]
+    H --> H2["output: hypothesis-endpoint-matches.csv<br/>matched endpoint pairs"]
     D --> I["Apply transform to soft topology events"]
     I --> I1["output: hypothesis-soft-matches.csv<br/>matched continuations/junctions"]
     H1 --> D1
+    H2 --> D1
     I1 --> D1
 ```
 
@@ -130,7 +132,9 @@ a,b,descriptor_edge_accepted,hypothesis_rank
 inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality
 angle_deg,tx,ty
 topology_support,topology_weighted_support
-ending_support,bifurcation_support,gap_support,mean_topology_error
+ending_support,bifurcation_support,gap_support
+ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches
+mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg
 soft_anchor_support,soft_geometry_support
 soft_continuation_support,soft_junction_support
 soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg
@@ -259,10 +263,11 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `topology-junctions.csv` | hard topology extraction | Junction candidates and accepted hard topology context. |
 | `topology-rejections.csv` | hard topology extraction | Rejected local bifurcation-like skeleton junctions. `confidence` is branch topology support from sustained traced arms; `foreground_confidence` and `boundary_distance` report the stricter foreground/contact mask separately. |
 | `topology-trace-junctions.csv` | trace diagnostic | Junction candidates from the older ridge-centre trace mask. |
-| `topology-pairwise.csv` | pairwise topology audit | Hard topology support under accepted and rejected edge transforms. |
-| `hypothesis-pairwise.csv` | RANSAC hypothesis audit | Ranked descriptor transforms with hard/soft topology support metrics. |
+| `topology-pairwise.csv` | pairwise topology audit | Hard topology and endpoint support under accepted and rejected edge transforms. Ordinary endpoint matches contribute to aggregate topology support; border/uncertain endpoint matches are reported separately. |
+| `hypothesis-pairwise.csv` | RANSAC hypothesis audit | Ranked descriptor transforms with hard, endpoint, and soft topology support metrics. |
 | `hypothesis-inliers.csv` | RANSAC hypothesis audit | Feature-level inlier details for each transform. |
 | `hypothesis-soft-matches.csv` | soft topology audit | Soft-event matches under each transform. |
+| `hypothesis-endpoint-matches.csv` | endpoint topology audit | Endpoint correspondences under each transform, including endpoint class, position error, direction error, and whether the match contributes hard support. |
 | `pairwise-matches.csv` | edge acceptance | Best pairwise edge metrics and accepted/provisional state. |
 | `patches.csv` | pose graph | Estimated component and placement for each frame. |
 | `frame-stitch-diagnostics.txt` | pose graph | Human-readable component and isolation diagnostics. |

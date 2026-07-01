@@ -163,7 +163,12 @@ existing Python diagnostic workflow into the Rust CLI:
   local uncertain span rather than an invariant fingerprint feature;
   continuation gap length is compared. Soft junction branch directions are fit
   over longer skeleton ridge courses around the junction, after skipping the
-  first noisy pixels adjacent to the candidate. A separate `branch_anomaly`
+  first noisy pixels adjacent to the candidate. Endpoint correspondences are also
+  audited under each descriptor-estimated transform. Ordinary endpoint matches
+  now contribute to aggregate topology support, while border-truncated and
+  uncertainty-truncated endpoint matches are exported separately in
+  `topology-pairwise.csv`, `hypothesis-pairwise.csv`, and
+  `hypothesis-endpoint-matches.csv` as weak diagnostic evidence. A separate `branch_anomaly`
   soft-topology kind records weak Gabor-supported branch-like structures that
   are not yet reliable enough to score as normal junction evidence. These
   anomalies are exported and shown in descriptor galleries, but are excluded

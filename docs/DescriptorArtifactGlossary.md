@@ -98,11 +98,13 @@ Border endpoints should generally be treated cautiously as matching evidence.
 
 ### uncertain endpoint
 
-An endpoint that terminates near weak or uncertain ridge evidence.
+An endpoint whose hard skeleton termination is explicitly marked as caused by
+weak or uncertain ridge evidence.
 
-This is drawn in magenta/purple. It often means the ridge trace became too weak
-to continue confidently, not necessarily that the physical fingerprint feature
-ended.
+This is drawn in magenta/purple. Current extraction keeps clear internal
+terminations as ordinary endpoints even when the ridge tip is slightly grey or
+fuzzy. Possible continuations across uncertain evidence are represented in the
+soft topology overlay instead of downgrading the hard endpoint class.
 
 Uncertain endpoints are especially useful for soft continuation diagnostics.
 

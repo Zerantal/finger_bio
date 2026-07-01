@@ -2459,7 +2459,7 @@ fn write_frame_topology_pairwise_csv(
     edges: &[MosaicEdge],
 ) -> AppResult<()> {
     let mut csv = String::from(
-        "a,b,descriptor_edge_accepted,topology_support,ending_support,bifurcation_support,gap_support,mean_position_error\n",
+        "a,b,descriptor_edge_accepted,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg\n",
     );
     for edge in edges {
         let (ending, bifurcation, gap, mean_error) = topology_transform_support(
@@ -2468,16 +2468,29 @@ fn write_frame_topology_pairwise_csv(
             edge.transform_ab,
             5.0,
         );
+        let endpoint_support = endpoint_topology_transform_support(
+            &frames[edge.a].topology_endpoints,
+            &frames[edge.b].topology_endpoints,
+            edge.transform_ab,
+            5.0,
+            35.0_f64.to_radians(),
+        );
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{:.2}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2}\n",
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted),
-            ending + bifurcation + gap,
+            ending + bifurcation + gap + endpoint_support.ordinary_support,
+            topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support),
             ending,
             bifurcation,
             gap,
+            endpoint_support.ordinary_support,
+            endpoint_support.border_matches,
+            endpoint_support.uncertain_matches,
             mean_error,
+            endpoint_support.mean_position_error,
+            endpoint_support.mean_direction_error_degrees,
         ));
     }
     fs::write(output_dir.join("topology-pairwise.csv"), csv)?;
@@ -2499,13 +2512,16 @@ fn write_frame_hypothesis_csv(
             .then_with(|| right.score.total_cmp(&left.score))
     });
     let mut hypotheses_csv = String::from(
-        "a,b,descriptor_edge_accepted,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,mean_topology_error,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
+        "a,b,descriptor_edge_accepted,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
     );
     let mut inliers_csv = String::from(
         "a,b,hypothesis_rank,match_index,feature_a,feature_b,descriptor_distance,ax,ay,bx,by,predicted_bx,predicted_by,residual\n",
     );
     let mut soft_matches_csv = String::from(
         "a,b,hypothesis_rank,match_index,kind,event_a,event_b,geometry_consistent,position_error,direction_error_deg,length_error,score\n",
+    );
+    let mut endpoint_matches_csv = String::from(
+        "a,b,hypothesis_rank,match_index,class,endpoint_a,endpoint_b,hard_support,position_error,direction_error_deg,score\n",
     );
     for edge in ordered {
         let tentative =
@@ -2529,8 +2545,15 @@ fn write_frame_hypothesis_csv(
                 hypothesis.transform,
                 6.0,
             );
+            let endpoint_support = endpoint_topology_transform_support(
+                &frames[edge.a].topology_endpoints,
+                &frames[edge.b].topology_endpoints,
+                hypothesis.transform,
+                5.0,
+                35.0_f64.to_radians(),
+            );
             hypotheses_csv.push_str(&format!(
-                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
+                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted),
@@ -2548,12 +2571,17 @@ fn write_frame_hypothesis_csv(
                 hypothesis.transform.angle.to_degrees(),
                 hypothesis.transform.tx,
                 hypothesis.transform.ty,
-                ending + bifurcation + gap,
-                topology_weighted_support(ending, bifurcation, gap),
+                ending + bifurcation + gap + endpoint_support.ordinary_support,
+                topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support),
                 ending,
                 bifurcation,
                 gap,
+                endpoint_support.ordinary_support,
+                endpoint_support.border_matches,
+                endpoint_support.uncertain_matches,
                 mean_error,
+                endpoint_support.mean_position_error,
+                endpoint_support.mean_direction_error_degrees,
                 soft_support.anchor_support,
                 soft_support.geometry_support,
                 soft_support.continuation_support,
@@ -2579,6 +2607,22 @@ fn write_frame_hypothesis_csv(
                     soft_match.score,
                 ));
             }
+            for (match_index, endpoint_match) in endpoint_support.matches.iter().enumerate() {
+                endpoint_matches_csv.push_str(&format!(
+                    "{},{},{},{},{},{},{},{},{:.2},{:.2},{:.5}\n",
+                    frame_name(edge.a),
+                    frame_name(edge.b),
+                    rank + 1,
+                    match_index,
+                    endpoint_class_name(endpoint_match.class),
+                    endpoint_match.first,
+                    endpoint_match.second,
+                    yes_no(endpoint_match.hard_support),
+                    endpoint_match.position_error,
+                    endpoint_match.direction_error_degrees,
+                    endpoint_match.score,
+                ));
+            }
             append_hypothesis_inliers(
                 &mut inliers_csv,
                 edge.a,
@@ -2595,6 +2639,10 @@ fn write_frame_hypothesis_csv(
     fs::write(
         output_dir.join("hypothesis-soft-matches.csv"),
         soft_matches_csv,
+    )?;
+    fs::write(
+        output_dir.join("hypothesis-endpoint-matches.csv"),
+        endpoint_matches_csv,
     )?;
     Ok(())
 }
@@ -2670,8 +2718,121 @@ fn topology_gap_lengths_compatible(
     }
 }
 
-fn topology_weighted_support(ending: usize, bifurcation: usize, gap: usize) -> usize {
-    ending + bifurcation * 3 + gap * 2
+fn topology_weighted_support(
+    ending: usize,
+    bifurcation: usize,
+    gap: usize,
+    ordinary_endpoint: usize,
+) -> usize {
+    ending + ordinary_endpoint + bifurcation * 3 + gap * 2
+}
+
+#[derive(Clone, Debug, Default)]
+struct EndpointTopologySupport {
+    ordinary_support: usize,
+    border_matches: usize,
+    uncertain_matches: usize,
+    mean_position_error: f64,
+    mean_direction_error_degrees: f64,
+    matches: Vec<EndpointTopologyMatch>,
+}
+
+#[derive(Clone, Debug)]
+struct EndpointTopologyMatch {
+    first: usize,
+    second: usize,
+    class: RidgeEndpointClass,
+    hard_support: bool,
+    position_error: f64,
+    direction_error_degrees: f64,
+    score: f64,
+}
+
+fn endpoint_topology_transform_support(
+    first: &[RidgeTopologyEndpoint],
+    second: &[RidgeTopologyEndpoint],
+    transform: SimilarityTransform,
+    max_position_error: f64,
+    max_direction_error: f64,
+) -> EndpointTopologySupport {
+    let mut candidates = Vec::new();
+    for (first_index, endpoint) in first.iter().enumerate() {
+        let (predicted_x, predicted_y) = transform.transform_point(endpoint.x, endpoint.y);
+        let predicted_direction = endpoint.outward_direction + transform.angle;
+        for (second_index, other) in second.iter().enumerate() {
+            if endpoint.class != other.class {
+                continue;
+            }
+            let position_error = (predicted_x - other.x).hypot(predicted_y - other.y);
+            if position_error > max_position_error {
+                continue;
+            }
+            let direction_error =
+                circular_direction_error(predicted_direction, other.outward_direction);
+            if direction_error > max_direction_error {
+                continue;
+            }
+            let confidence = (endpoint.confidence.max(0.0) * other.confidence.max(0.0)).sqrt();
+            let position_score = (1.0 - position_error / max_position_error).max(0.0);
+            let direction_score = (1.0 - direction_error / max_direction_error).max(0.0);
+            let hard_support = endpoint.class == RidgeEndpointClass::Ordinary;
+            let class_weight = if hard_support { 1.0 } else { 0.35 };
+            candidates.push(EndpointTopologyMatch {
+                first: first_index,
+                second: second_index,
+                class: endpoint.class,
+                hard_support,
+                position_error,
+                direction_error_degrees: direction_error.to_degrees(),
+                score: class_weight * confidence * position_score * (0.25 + 0.75 * direction_score),
+            });
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.position_error.total_cmp(&right.position_error))
+    });
+    let mut used_first = vec![false; first.len()];
+    let mut used_second = vec![false; second.len()];
+    let mut retained = Vec::new();
+    for candidate in candidates {
+        if used_first[candidate.first] || used_second[candidate.second] {
+            continue;
+        }
+        used_first[candidate.first] = true;
+        used_second[candidate.second] = true;
+        retained.push(candidate);
+    }
+    let ordinary_support = retained
+        .iter()
+        .filter(|candidate| candidate.class == RidgeEndpointClass::Ordinary)
+        .count();
+    let border_matches = retained
+        .iter()
+        .filter(|candidate| candidate.class == RidgeEndpointClass::BorderTruncated)
+        .count();
+    let uncertain_matches = retained
+        .iter()
+        .filter(|candidate| candidate.class == RidgeEndpointClass::UncertaintyTruncated)
+        .count();
+    EndpointTopologySupport {
+        ordinary_support,
+        border_matches,
+        uncertain_matches,
+        mean_position_error: retained
+            .iter()
+            .map(|candidate| candidate.position_error)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        mean_direction_error_degrees: retained
+            .iter()
+            .map(|candidate| candidate.direction_error_degrees)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        matches: retained,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3030,7 +3191,7 @@ fn write_frame_report(
     );
     report = report.replace(
         "- hypothesis-inliers.csv\n",
-        "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n",
+        "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n- hypothesis-endpoint-matches.csv\n",
     );
     report.push_str(&program_arguments_report());
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;

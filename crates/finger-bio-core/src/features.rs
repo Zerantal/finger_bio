@@ -1017,14 +1017,8 @@ fn extract_ridge_topology_with_orientation(
     let (junction_candidates, junction_rejections) =
         topology_bifurcation_analysis(&skeleton, ridge_confidence, width, height, false);
     let trace_junction_candidates = junction_candidates.clone();
-    let endpoints = classify_topology_endpoints(
-        &skeleton,
-        &evidence.uncertain,
-        ridge_confidence,
-        ridge_coherence,
-        width,
-        height,
-    );
+    let endpoints =
+        classify_topology_endpoints(&skeleton, ridge_confidence, ridge_coherence, width, height);
     let soft_topology = extract_soft_topology_events(
         &endpoints,
         &skeleton,
@@ -1322,7 +1316,6 @@ fn gabor_otsu_threshold(gabor: &GrayImage) -> u8 {
 
 fn classify_topology_endpoints(
     skeleton: &[bool],
-    uncertainty: &[bool],
     ridge_confidence: &[f64],
     ridge_coherence: &[f64],
     width: usize,
@@ -1346,16 +1339,6 @@ fn classify_topology_endpoints(
             let geometric_boundary = x.min(y).min(width - 1 - x).min(height - 1 - y);
             let class = if geometric_boundary <= 2 {
                 RidgeEndpointClass::BorderTruncated
-            } else if endpoint_points_into_uncertainty(
-                uncertainty,
-                width,
-                height,
-                x,
-                y,
-                outward_direction,
-                5,
-            ) {
-                RidgeEndpointClass::UncertaintyTruncated
             } else {
                 RidgeEndpointClass::Ordinary
             };
@@ -1413,35 +1396,6 @@ fn endpoint_course_direction(
     )
 }
 
-fn endpoint_points_into_uncertainty(
-    uncertainty: &[bool],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    outward_direction: f64,
-    distance: usize,
-) -> bool {
-    let normal_x = -outward_direction.sin();
-    let normal_y = outward_direction.cos();
-    (1..=distance).any(|step| {
-        let half_width = (step as f64 * 0.4).ceil().min(2.0) as isize;
-        (-half_width..=half_width).any(|offset| {
-            let sample_x =
-                (x as f64 + outward_direction.cos() * step as f64 + normal_x * offset as f64)
-                    .round() as isize;
-            let sample_y =
-                (y as f64 + outward_direction.sin() * step as f64 + normal_y * offset as f64)
-                    .round() as isize;
-            sample_x >= 0
-                && sample_y >= 0
-                && sample_x < width as isize
-                && sample_y < height as isize
-                && uncertainty[sample_y as usize * width + sample_x as usize]
-        })
-    })
-}
-
 fn hard_ending_events(
     endpoints: &[RidgeTopologyEndpoint],
     ridge_confidence: &[f64],
@@ -1486,7 +1440,7 @@ fn extract_soft_topology_events(
 ) -> Vec<SoftTopologyEvent> {
     let mut censored = endpoints
         .iter()
-        .filter(|endpoint| endpoint.class == RidgeEndpointClass::UncertaintyTruncated)
+        .filter(|endpoint| endpoint.class != RidgeEndpointClass::BorderTruncated)
         .collect::<Vec<_>>();
     censored.sort_by(|left, right| right.confidence.total_cmp(&left.confidence));
     censored.truncate(24);
@@ -3987,6 +3941,49 @@ mod tests {
             rejected
                 .iter()
                 .all(|event| event.kind != SoftTopologyKind::Continuation)
+        );
+    }
+
+    #[test]
+    fn ordinary_endpoints_can_still_form_soft_continuations() {
+        let width = 17;
+        let height = 17;
+        let endpoints = vec![
+            RidgeTopologyEndpoint {
+                x: 4.0,
+                y: 8.0,
+                outward_direction: 0.0,
+                confidence: 1.0,
+                class: RidgeEndpointClass::Ordinary,
+            },
+            RidgeTopologyEndpoint {
+                x: 12.0,
+                y: 8.0,
+                outward_direction: PI,
+                confidence: 1.0,
+                class: RidgeEndpointClass::Ordinary,
+            },
+        ];
+        let skeleton = vec![false; width * height];
+        let hard_ridge = vec![false; width * height];
+        let mut uncertainty = vec![false; width * height];
+        for x in 5..12 {
+            uncertainty[8 * width + x] = true;
+        }
+
+        let supported = extract_soft_topology_events(
+            &endpoints,
+            &skeleton,
+            &hard_ridge,
+            &uncertainty,
+            width,
+            height,
+        );
+
+        assert!(
+            supported
+                .iter()
+                .any(|event| event.kind == SoftTopologyKind::Continuation)
         );
     }
 }
