@@ -17,7 +17,7 @@ cargo run -- topology-eval \
 
 The command writes:
 
-- `topology-eval.csv` — one row per expectation, with hard/rejected/soft match counts and nearest distances.
+- `topology-eval.csv` — one row per expectation, with hard/endpoint/rejected/soft match counts and nearest distances.
 - `topology-eval-report.txt` — a summary, command-line arguments, and failed expectations.
 
 The command exits non-zero when any expectation fails, which makes it suitable
@@ -35,11 +35,17 @@ case_id,frame,kind,x,y,tolerance,expected,notes
 - `x`, `y`: expected feature location in frame pixel coordinates.
 - `tolerance`: maximum Euclidean pixel distance for a match.
 - `expected`:
-  - `accepted`: a hard topology event must exist within tolerance.
-  - `absent`: no hard topology event may exist within tolerance.
+  - `accepted`: a hard topology event must exist within tolerance. For
+    `kind=ending`, a dedicated endpoint record also satisfies this.
+  - `absent`: no hard topology event may exist within tolerance. For
+    `kind=ending`, no dedicated endpoint record may exist either.
   - `rejected`: no hard topology event may exist, and a topology rejection must exist within tolerance.
-  - `soft`: a soft topology event must exist within tolerance.
-  - `any`: any hard, rejected, or soft event may satisfy the expectation.
+  - `soft`: a soft topology event must exist within tolerance. For
+    `kind=ending`, a dedicated endpoint record also satisfies this.
+  - `any`: any hard, endpoint, rejected, or soft event may satisfy the expectation.
+  - `ordinary`: an ordinary endpoint must exist within tolerance.
+  - `border`: a border-truncated endpoint must exist within tolerance.
+  - `uncertain`: an uncertainty-truncated endpoint must exist within tolerance.
 
 For bifurcations, `soft` matches both soft `junction` and `branch_anomaly`
 events. For gaps, `soft` matches soft `continuation` events.

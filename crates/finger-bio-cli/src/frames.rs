@@ -277,6 +277,9 @@ enum TopologyExpectedStatus {
     Rejected,
     Soft,
     Any,
+    OrdinaryEndpoint,
+    BorderEndpoint,
+    UncertainEndpoint,
 }
 
 #[derive(Clone, Debug)]
@@ -296,11 +299,14 @@ struct TopologyEvalResult {
     expectation: TopologyExpectation,
     passed: bool,
     hard_matches: usize,
+    endpoint_matches: usize,
     rejection_matches: usize,
     soft_matches: usize,
     nearest_hard_distance: Option<f64>,
+    nearest_endpoint_distance: Option<f64>,
     nearest_rejection_distance: Option<f64>,
     nearest_soft_distance: Option<f64>,
+    endpoint_match_classes: String,
     failure: String,
 }
 
@@ -1312,8 +1318,15 @@ fn parse_topology_expected_status(value: &str) -> Result<TopologyExpectedStatus,
         "rejected" | "rejection" => Ok(TopologyExpectedStatus::Rejected),
         "soft" => Ok(TopologyExpectedStatus::Soft),
         "any" | "present" => Ok(TopologyExpectedStatus::Any),
+        "ordinary" | "ordinary_endpoint" => Ok(TopologyExpectedStatus::OrdinaryEndpoint),
+        "border" | "border_truncated" | "border_endpoint" => {
+            Ok(TopologyExpectedStatus::BorderEndpoint)
+        }
+        "uncertain" | "uncertainty_truncated" | "uncertain_endpoint" => {
+            Ok(TopologyExpectedStatus::UncertainEndpoint)
+        }
         other => Err(format!(
-            "{other:?}; expected accepted, absent, rejected, soft, or any"
+            "{other:?}; expected accepted, absent, rejected, soft, any, ordinary, border, or uncertain"
         )),
     }
 }
@@ -1325,6 +1338,9 @@ fn topology_expected_status_name(value: TopologyExpectedStatus) -> &'static str 
         TopologyExpectedStatus::Rejected => "rejected",
         TopologyExpectedStatus::Soft => "soft",
         TopologyExpectedStatus::Any => "any",
+        TopologyExpectedStatus::OrdinaryEndpoint => "ordinary",
+        TopologyExpectedStatus::BorderEndpoint => "border",
+        TopologyExpectedStatus::UncertainEndpoint => "uncertain",
     }
 }
 
@@ -1352,11 +1368,14 @@ fn evaluate_topology_expectation(
             expectation,
             passed: false,
             hard_matches: 0,
+            endpoint_matches: 0,
             rejection_matches: 0,
             soft_matches: 0,
             nearest_hard_distance: None,
+            nearest_endpoint_distance: None,
             nearest_rejection_distance: None,
             nearest_soft_distance: None,
+            endpoint_match_classes: String::new(),
             failure: "frame not found".to_owned(),
         };
     };
@@ -1367,6 +1386,15 @@ fn evaluate_topology_expectation(
         .filter(|event| event.kind == expectation.kind)
         .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
         .collect::<Vec<_>>();
+    let endpoint_distances = if expectation.kind == RidgeTopologyKind::Ending {
+        frame
+            .topology_endpoints
+            .iter()
+            .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let rejection_distances = if expectation.kind == RidgeTopologyKind::Bifurcation {
         frame
             .topology_junction_rejections
@@ -1383,29 +1411,41 @@ fn evaluate_topology_expectation(
         .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
         .collect::<Vec<_>>();
     let hard_matches = count_within_tolerance(&hard_distances, expectation.tolerance);
+    let endpoint_matches = count_within_tolerance(&endpoint_distances, expectation.tolerance);
     let rejection_matches = count_within_tolerance(&rejection_distances, expectation.tolerance);
     let soft_matches = count_within_tolerance(&soft_distances, expectation.tolerance);
     let nearest_hard_distance = nearest_distance(&hard_distances);
+    let nearest_endpoint_distance = nearest_distance(&endpoint_distances);
     let nearest_rejection_distance = nearest_distance(&rejection_distances);
     let nearest_soft_distance = nearest_distance(&soft_distances);
+    let endpoint_match_classes =
+        endpoint_match_classes(frame, expectation.x, expectation.y, expectation.tolerance);
     let (passed, failure) = match expectation.expected {
         TopologyExpectedStatus::Accepted => {
-            if hard_matches > 0 {
+            if hard_matches + endpoint_matches > 0 {
                 (true, String::new())
             } else {
                 (
                     false,
-                    "no accepted hard topology event within tolerance".to_owned(),
+                    if expectation.kind == RidgeTopologyKind::Ending {
+                        "no accepted hard ending or endpoint within tolerance".to_owned()
+                    } else {
+                        "no accepted hard topology event within tolerance".to_owned()
+                    },
                 )
             }
         }
         TopologyExpectedStatus::Absent => {
-            if hard_matches == 0 {
+            if hard_matches + endpoint_matches == 0 {
                 (true, String::new())
             } else {
                 (
                     false,
-                    "unexpected accepted hard topology event within tolerance".to_owned(),
+                    if expectation.kind == RidgeTopologyKind::Ending {
+                        "unexpected accepted hard ending or endpoint within tolerance".to_owned()
+                    } else {
+                        "unexpected accepted hard topology event within tolerance".to_owned()
+                    },
                 )
             }
         }
@@ -1422,33 +1462,98 @@ fn evaluate_topology_expectation(
             }
         }
         TopologyExpectedStatus::Soft => {
-            if soft_matches > 0 {
-                (true, String::new())
-            } else {
-                (false, "no soft topology event within tolerance".to_owned())
-            }
-        }
-        TopologyExpectedStatus::Any => {
-            if hard_matches + rejection_matches + soft_matches > 0 {
+            if soft_matches + endpoint_matches > 0 {
                 (true, String::new())
             } else {
                 (
                     false,
-                    "no hard, rejected, or soft event within tolerance".to_owned(),
+                    if expectation.kind == RidgeTopologyKind::Ending {
+                        "no soft topology event or endpoint within tolerance".to_owned()
+                    } else {
+                        "no soft topology event within tolerance".to_owned()
+                    },
                 )
             }
         }
+        TopologyExpectedStatus::Any => {
+            if hard_matches + endpoint_matches + rejection_matches + soft_matches > 0 {
+                (true, String::new())
+            } else {
+                (
+                    false,
+                    "no hard, endpoint, rejected, or soft event within tolerance".to_owned(),
+                )
+            }
+        }
+        TopologyExpectedStatus::OrdinaryEndpoint => endpoint_class_expectation(
+            frame,
+            RidgeEndpointClass::Ordinary,
+            expectation.x,
+            expectation.y,
+            expectation.tolerance,
+        ),
+        TopologyExpectedStatus::BorderEndpoint => endpoint_class_expectation(
+            frame,
+            RidgeEndpointClass::BorderTruncated,
+            expectation.x,
+            expectation.y,
+            expectation.tolerance,
+        ),
+        TopologyExpectedStatus::UncertainEndpoint => endpoint_class_expectation(
+            frame,
+            RidgeEndpointClass::UncertaintyTruncated,
+            expectation.x,
+            expectation.y,
+            expectation.tolerance,
+        ),
     };
     TopologyEvalResult {
         expectation,
         passed,
         hard_matches,
+        endpoint_matches,
         rejection_matches,
         soft_matches,
         nearest_hard_distance,
+        nearest_endpoint_distance,
         nearest_rejection_distance,
         nearest_soft_distance,
+        endpoint_match_classes,
         failure,
+    }
+}
+
+fn endpoint_match_classes(frame: &FrameInput, x: f64, y: f64, tolerance: f64) -> String {
+    frame
+        .topology_endpoints
+        .iter()
+        .filter(|endpoint| point_distance(endpoint.x, endpoint.y, x, y) <= tolerance)
+        .map(|endpoint| endpoint_class_name(endpoint.class))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn endpoint_class_expectation(
+    frame: &FrameInput,
+    expected_class: RidgeEndpointClass,
+    x: f64,
+    y: f64,
+    tolerance: f64,
+) -> (bool, String) {
+    let matched = frame.topology_endpoints.iter().any(|endpoint| {
+        endpoint.class == expected_class
+            && point_distance(endpoint.x, endpoint.y, x, y) <= tolerance
+    });
+    if matched {
+        (true, String::new())
+    } else {
+        (
+            false,
+            format!(
+                "no {} endpoint within tolerance",
+                endpoint_class_name(expected_class)
+            ),
+        )
     }
 }
 
@@ -1499,12 +1604,12 @@ fn write_topology_eval_outputs(
 
 fn write_topology_eval_csv(output_dir: &Path, results: &[TopologyEvalResult]) -> AppResult<()> {
     let mut csv = String::from(
-        "case_id,frame,kind,x,y,tolerance,expected,passed,hard_matches,rejection_matches,soft_matches,nearest_hard_distance,nearest_rejection_distance,nearest_soft_distance,failure,notes\n",
+        "case_id,frame,kind,x,y,tolerance,expected,passed,hard_matches,endpoint_matches,rejection_matches,soft_matches,nearest_hard_distance,nearest_endpoint_distance,nearest_rejection_distance,nearest_soft_distance,endpoint_match_classes,failure,notes\n",
     );
     for result in results {
         let expectation = &result.expectation;
         csv.push_str(&format!(
-            "{},{},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             csv_escape(&expectation.case_id),
             csv_escape(&expectation.frame),
             topology_kind_name(expectation.kind),
@@ -1514,11 +1619,14 @@ fn write_topology_eval_csv(output_dir: &Path, results: &[TopologyEvalResult]) ->
             topology_expected_status_name(expectation.expected),
             yes_no(result.passed),
             result.hard_matches,
+            result.endpoint_matches,
             result.rejection_matches,
             result.soft_matches,
             format_optional_distance(result.nearest_hard_distance),
+            format_optional_distance(result.nearest_endpoint_distance),
             format_optional_distance(result.nearest_rejection_distance),
             format_optional_distance(result.nearest_soft_distance),
+            csv_escape(&result.endpoint_match_classes),
             csv_escape(&result.failure),
             csv_escape(&expectation.notes),
         ));
