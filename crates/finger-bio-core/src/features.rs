@@ -2466,7 +2466,16 @@ fn topology_cluster_bifurcation_events(
             }
             let cluster =
                 collect_junction_cluster(skeleton, &degrees, &mut visited, width, height, index);
-            let Some(anchor) = best_cluster_anchor(&cluster, ridge_confidence, width) else {
+            let Some((anchor, branch_directions, topology_support)) = best_valid_cluster_anchor(
+                skeleton,
+                ridge_confidence,
+                width,
+                height,
+                &cluster,
+                allow_edge_branches,
+                MIN_BRANCH_LENGTH,
+                MIN_TOPOLOGY_SUPPORT,
+            ) else {
                 continue;
             };
             let boundary_distance = topology_boundary_distance(
@@ -2477,27 +2486,6 @@ fn topology_cluster_bifurcation_events(
                 anchor / width,
                 10,
             );
-            let mut branches = trace_cluster_branches(skeleton, width, height, &cluster, anchor);
-            deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
-            let sustained_branches = branches
-                .iter()
-                .copied()
-                .filter(|branch| {
-                    branch.length >= MIN_BRANCH_LENGTH
-                        || (allow_edge_branches && branch.reaches_edge)
-                })
-                .collect::<Vec<_>>();
-            if sustained_branches.len() < 3 {
-                continue;
-            }
-            let Some(branch_directions) = topology_bifurcation_signature(&sustained_branches)
-            else {
-                continue;
-            };
-            let topology_support = branch_topology_support(&sustained_branches);
-            if topology_support < MIN_TOPOLOGY_SUPPORT {
-                continue;
-            }
             events.push(RidgeTopologyEvent {
                 kind: RidgeTopologyKind::Bifurcation,
                 x: (anchor % width) as f64,
@@ -2815,7 +2803,99 @@ fn collect_junction_cluster(
     cluster
 }
 
-fn best_cluster_anchor(cluster: &[usize], ridge_confidence: &[f64], width: usize) -> Option<usize> {
+fn best_valid_cluster_anchor(
+    skeleton: &[bool],
+    ridge_confidence: &[f64],
+    width: usize,
+    height: usize,
+    cluster: &[usize],
+    allow_edge_branches: bool,
+    min_branch_length: f64,
+    min_topology_support: f64,
+) -> Option<(usize, Vec<f64>, f64)> {
+    let extended = cluster_is_extended(cluster, width);
+    let centroid_candidates = cluster_anchor_candidates(cluster, ridge_confidence, width, false);
+    for anchor in centroid_candidates {
+        if let Some(candidate) = valid_cluster_anchor(
+            skeleton,
+            width,
+            height,
+            cluster,
+            anchor,
+            allow_edge_branches,
+            min_branch_length,
+            min_topology_support,
+        ) {
+            let boundary_distance = topology_boundary_distance(
+                ridge_confidence,
+                width,
+                height,
+                anchor % width,
+                anchor / width,
+                10,
+            );
+            if !extended || boundary_distance >= 2.0 {
+                return Some(candidate);
+            }
+            break;
+        }
+    }
+    if !extended {
+        return None;
+    }
+    cluster_anchor_candidates(cluster, ridge_confidence, width, true)
+        .into_iter()
+        .find_map(|anchor| {
+            valid_cluster_anchor(
+                skeleton,
+                width,
+                height,
+                cluster,
+                anchor,
+                allow_edge_branches,
+                min_branch_length,
+                min_topology_support,
+            )
+        })
+}
+
+fn valid_cluster_anchor(
+    skeleton: &[bool],
+    width: usize,
+    height: usize,
+    cluster: &[usize],
+    anchor: usize,
+    allow_edge_branches: bool,
+    min_branch_length: f64,
+    min_topology_support: f64,
+) -> Option<(usize, Vec<f64>, f64)> {
+    let mut branches = trace_cluster_branches(skeleton, width, height, cluster, anchor);
+    deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
+    let sustained_branches = branches
+        .iter()
+        .copied()
+        .filter(|branch| {
+            branch.length >= min_branch_length || (allow_edge_branches && branch.reaches_edge)
+        })
+        .collect::<Vec<_>>();
+    if sustained_branches.len() < 3 {
+        return None;
+    }
+    let branch_directions = topology_bifurcation_signature(&sustained_branches)?;
+    let topology_support = branch_topology_support(&sustained_branches);
+    (topology_support >= min_topology_support).then_some((
+        anchor,
+        branch_directions,
+        topology_support,
+    ))
+}
+
+fn cluster_anchor_candidates(
+    cluster: &[usize],
+    ridge_confidence: &[f64],
+    width: usize,
+    confidence_first: bool,
+) -> Vec<usize> {
     let center_x = cluster
         .iter()
         .map(|index| (index % width) as f64)
@@ -2826,17 +2906,42 @@ fn best_cluster_anchor(cluster: &[usize], ridge_confidence: &[f64], width: usize
         .map(|index| (index / width) as f64)
         .sum::<f64>()
         / cluster.len() as f64;
-    cluster.iter().copied().max_by(|left, right| {
-        ridge_confidence[*left]
-            .total_cmp(&ridge_confidence[*right])
-            .then_with(|| {
-                let left_dx = (*left % width) as f64 - center_x;
-                let left_dy = (*left / width) as f64 - center_y;
-                let right_dx = (*right % width) as f64 - center_x;
-                let right_dy = (*right / width) as f64 - center_y;
-                right_dx.hypot(right_dy).total_cmp(&left_dx.hypot(left_dy))
-            })
-    })
+    let mut candidates = cluster.to_vec();
+    if confidence_first {
+        candidates.sort_by(|left, right| {
+            ridge_confidence[*right]
+                .total_cmp(&ridge_confidence[*left])
+                .then_with(|| {
+                    let left_dx = (*left % width) as f64 - center_x;
+                    let left_dy = (*left / width) as f64 - center_y;
+                    let right_dx = (*right % width) as f64 - center_x;
+                    let right_dy = (*right / width) as f64 - center_y;
+                    left_dx.hypot(left_dy).total_cmp(&right_dx.hypot(right_dy))
+                })
+        });
+    } else {
+        candidates.sort_by(|left, right| {
+            let left_dx = (*left % width) as f64 - center_x;
+            let left_dy = (*left / width) as f64 - center_y;
+            let right_dx = (*right % width) as f64 - center_x;
+            let right_dy = (*right / width) as f64 - center_y;
+            left_dx
+                .hypot(left_dy)
+                .total_cmp(&right_dx.hypot(right_dy))
+                .then_with(|| ridge_confidence[*right].total_cmp(&ridge_confidence[*left]))
+        });
+    }
+    candidates
+}
+
+fn cluster_is_extended(cluster: &[usize], width: usize) -> bool {
+    let min_x = cluster.iter().map(|index| index % width).min().unwrap_or(0);
+    let max_x = cluster.iter().map(|index| index % width).max().unwrap_or(0);
+    let min_y = cluster.iter().map(|index| index / width).min().unwrap_or(0);
+    let max_y = cluster.iter().map(|index| index / width).max().unwrap_or(0);
+    let span_x = max_x.saturating_sub(min_x);
+    let span_y = max_y.saturating_sub(min_y);
+    cluster.len() >= 24 || span_x.max(span_y) >= 18
 }
 
 fn trace_cluster_branches(
