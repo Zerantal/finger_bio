@@ -346,6 +346,8 @@ pub struct FeatureExtraction {
     pub topology_endpoints: Vec<RidgeTopologyEndpoint>,
     pub topology_soft: Vec<SoftTopologyEvent>,
     pub topology: Vec<RidgeTopologyEvent>,
+    pub topology_orientation: Vec<f64>,
+    pub topology_coherence: Vec<f64>,
 }
 
 /// Invalid feature extraction configuration or preprocessing failure.
@@ -499,6 +501,8 @@ pub fn extract_features(
         topology_endpoints: topology.endpoints,
         topology_soft: topology.soft_topology,
         topology: topology.topology,
+        topology_orientation: topology_orientation.orientations().to_vec(),
+        topology_coherence: topology_orientation.coherence().to_vec(),
     })
 }
 

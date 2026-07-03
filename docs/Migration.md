@@ -175,7 +175,12 @@ existing Python diagnostic workflow into the Rust CLI:
   produced many non-topological artifacts. Branch anomalies are exported and
   shown in descriptor galleries, but are excluded from the current soft-support
   match score until repeatability can be established across enrollment frames.
-  Soft topology remains diagnostic-only
+  Topology-anchored ridge-flow descriptors are exported for accepted hard
+  bifurcations and ordinary hard endings. These descriptors sample a small
+  anchor-relative orientation/coherence grid and are reported in
+  `topology-anchor-descriptors.csv`, `topology-anchor-pairwise.csv`, and
+  `hypothesis-anchor-descriptor-matches.csv`; they are diagnostic-only and do
+  not affect edge acceptance. Soft topology remains diagnostic-only
   until repeatability and false-pair separation are established.
 - `frame-verify` builds a descriptor-only template from graph-supported
   and complementary enrollment frames and writes per-probe, per-subtemplate,

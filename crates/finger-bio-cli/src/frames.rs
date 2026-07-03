@@ -20,9 +20,10 @@ use finger_bio_core::{
     GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeEndpointClass,
     RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
     SoftTopologyEvent, SoftTopologyKind, TopologyJunctionRejection,
-    TopologyJunctionRejectionReason, TopologyPolarity, apply_edge_acceptance, connected_components,
-    extract_features, feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
-    ransac_similarity, transform_angle_error_degrees, transform_translation_error,
+    TopologyJunctionRejectionReason, TopologyPolarity, apply_edge_acceptance, axial_angle_delta,
+    connected_components, extract_features, feature_spread, match_features,
+    measure_descriptor_edge, measure_mosaic_edge, ransac_similarity, transform_angle_error_degrees,
+    transform_translation_error,
 };
 
 type AppError = Box<dyn Error + Send + Sync>;
@@ -210,6 +211,8 @@ struct FrameInput {
     topology_endpoints: Vec<RidgeTopologyEndpoint>,
     topology_soft: Vec<SoftTopologyEvent>,
     topology: Vec<RidgeTopologyEvent>,
+    topology_orientation: Vec<f64>,
+    topology_coherence: Vec<f64>,
     foreground_coverage: f64,
 }
 
@@ -221,6 +224,54 @@ struct FrameStats {
     p95: u8,
     spread95: u8,
     mean: f64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TopologyAnchorKind {
+    Ending,
+    Bifurcation,
+}
+
+#[derive(Clone, Debug)]
+struct TopologyAnchorDescriptor {
+    frame: usize,
+    anchor_index: usize,
+    kind: TopologyAnchorKind,
+    x: f64,
+    y: f64,
+    reference_direction: f64,
+    confidence: f64,
+    branch_directions: Vec<f64>,
+    cells: Vec<RidgeFlowCell>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RidgeFlowCell {
+    dx: f64,
+    dy: f64,
+    relative_orientation: f64,
+    coherence: f64,
+    valid: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AnchorDescriptorSupport {
+    matches: Vec<AnchorDescriptorMatch>,
+    mean_position_error: f64,
+    mean_direction_error_degrees: f64,
+    mean_descriptor_distance_degrees: f64,
+    weighted_support: f64,
+}
+
+#[derive(Clone, Debug)]
+struct AnchorDescriptorMatch {
+    first: usize,
+    second: usize,
+    position_error: f64,
+    direction_error_degrees: f64,
+    descriptor_distance_degrees: f64,
+    shared_cells: usize,
+    score: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -1701,6 +1752,8 @@ fn load_frames(paths: &[PathBuf], feature_config: FeatureConfig) -> AppResult<Ve
                 topology_endpoints: extraction.topology_endpoints,
                 topology_soft: extraction.topology_soft,
                 topology: extraction.topology,
+                topology_orientation: extraction.topology_orientation,
+                topology_coherence: extraction.topology_coherence,
                 foreground_coverage: extraction.foreground_coverage,
             })
         })
@@ -1818,6 +1871,8 @@ fn write_frame_stitch(
     write_frame_topology_junction_csv(output_dir, frames)?;
     write_frame_topology_rejection_csv(output_dir, frames)?;
     write_frame_topology_trace_junction_csv(output_dir, frames)?;
+    write_frame_topology_anchor_descriptor_csv(output_dir, frames)?;
+    write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_hypothesis_csv(
         output_dir,
@@ -2415,6 +2470,110 @@ fn write_frame_topology_trace_junction_csv(
     Ok(())
 }
 
+fn write_frame_topology_anchor_descriptor_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+) -> AppResult<()> {
+    let descriptors = topology_anchor_descriptors(frames);
+    let mut csv = String::from(
+        "frame,anchor_index,kind,x,y,reference_direction_deg,confidence,branch_directions_deg,valid_cells,mean_coherence,cells_dx,cells_dy,cells_relative_orientation_deg,cells_coherence,cells_valid\n",
+    );
+    for descriptor in &descriptors {
+        let valid_cells = descriptor.cells.iter().filter(|cell| cell.valid).count();
+        let mean_coherence = descriptor
+            .cells
+            .iter()
+            .filter(|cell| cell.valid)
+            .map(|cell| cell.coherence)
+            .sum::<f64>()
+            / valid_cells.max(1) as f64;
+        csv.push_str(&format!(
+            "{},{},{},{:.1},{:.1},{:.1},{:.3},{},{},{:.3},{},{},{},{},{}\n",
+            frame_name(descriptor.frame),
+            descriptor.anchor_index,
+            topology_anchor_kind_name(descriptor.kind),
+            descriptor.x,
+            descriptor.y,
+            descriptor.reference_direction.to_degrees(),
+            descriptor.confidence,
+            format_angle_list(&descriptor.branch_directions),
+            valid_cells,
+            mean_coherence,
+            format_float_list(
+                &descriptor
+                    .cells
+                    .iter()
+                    .map(|cell| cell.dx)
+                    .collect::<Vec<_>>()
+            ),
+            format_float_list(
+                &descriptor
+                    .cells
+                    .iter()
+                    .map(|cell| cell.dy)
+                    .collect::<Vec<_>>()
+            ),
+            format_angle_list(
+                &descriptor
+                    .cells
+                    .iter()
+                    .map(|cell| cell.relative_orientation)
+                    .collect::<Vec<_>>()
+            ),
+            format_float_list(
+                &descriptor
+                    .cells
+                    .iter()
+                    .map(|cell| cell.coherence)
+                    .collect::<Vec<_>>()
+            ),
+            descriptor
+                .cells
+                .iter()
+                .map(|cell| if cell.valid { "1" } else { "0" })
+                .collect::<Vec<_>>()
+                .join(";"),
+        ));
+    }
+    fs::write(output_dir.join("topology-anchor-descriptors.csv"), csv)?;
+    Ok(())
+}
+
+fn write_frame_topology_anchor_pairwise_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    edges: &[MosaicEdge],
+) -> AppResult<()> {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
+    let mut csv = String::from(
+        "a,b,descriptor_edge_accepted,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
+    );
+    for edge in edges {
+        let support = topology_anchor_transform_support(
+            &anchors_by_frame[edge.a],
+            &anchors_by_frame[edge.b],
+            edge.transform_ab,
+            6.0,
+            45.0_f64.to_radians(),
+            35.0_f64.to_radians(),
+        );
+        csv.push_str(&format!(
+            "{},{},{},{},{:.4},{:.2},{:.2},{:.2}\n",
+            frame_name(edge.a),
+            frame_name(edge.b),
+            yes_no(edge.accepted),
+            support.matches.len(),
+            support.weighted_support,
+            support.mean_position_error,
+            support.mean_direction_error_degrees,
+            support.mean_descriptor_distance_degrees,
+        ));
+    }
+    fs::write(output_dir.join("topology-anchor-pairwise.csv"), csv)?;
+    Ok(())
+}
+
 fn topology_junction_rejection_reason_name(
     reason: TopologyJunctionRejectionReason,
 ) -> &'static str {
@@ -2458,8 +2617,10 @@ fn write_frame_topology_pairwise_csv(
     frames: &[FrameInput],
     edges: &[MosaicEdge],
 ) -> AppResult<()> {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
     let mut csv = String::from(
-        "a,b,descriptor_edge_accepted,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg\n",
+        "a,b,descriptor_edge_accepted,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
     );
     for edge in edges {
         let (ending, bifurcation, gap, mean_error) = topology_transform_support(
@@ -2475,8 +2636,16 @@ fn write_frame_topology_pairwise_csv(
             5.0,
             35.0_f64.to_radians(),
         );
+        let anchor_support = topology_anchor_transform_support(
+            &anchors_by_frame[edge.a],
+            &anchors_by_frame[edge.b],
+            edge.transform_ab,
+            6.0,
+            45.0_f64.to_radians(),
+            35.0_f64.to_radians(),
+        );
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2}\n",
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted),
@@ -2491,6 +2660,11 @@ fn write_frame_topology_pairwise_csv(
             mean_error,
             endpoint_support.mean_position_error,
             endpoint_support.mean_direction_error_degrees,
+            anchor_support.matches.len(),
+            anchor_support.weighted_support,
+            anchor_support.mean_position_error,
+            anchor_support.mean_direction_error_degrees,
+            anchor_support.mean_descriptor_distance_degrees,
         ));
     }
     fs::write(output_dir.join("topology-pairwise.csv"), csv)?;
@@ -2504,6 +2678,8 @@ fn write_frame_hypothesis_csv(
     matching: MatchConfig,
     measurement: EdgeMeasurementConfig,
 ) -> AppResult<()> {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
     let mut ordered: Vec<_> = edges.iter().collect();
     ordered.sort_by(|left, right| {
         right
@@ -2512,7 +2688,7 @@ fn write_frame_hypothesis_csv(
             .then_with(|| right.score.total_cmp(&left.score))
     });
     let mut hypotheses_csv = String::from(
-        "a,b,descriptor_edge_accepted,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
+        "a,b,descriptor_edge_accepted,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
     );
     let mut inliers_csv = String::from(
         "a,b,hypothesis_rank,match_index,feature_a,feature_b,descriptor_distance,ax,ay,bx,by,predicted_bx,predicted_by,residual\n",
@@ -2522,6 +2698,9 @@ fn write_frame_hypothesis_csv(
     );
     let mut endpoint_matches_csv = String::from(
         "a,b,hypothesis_rank,match_index,class,endpoint_a,endpoint_b,hard_support,position_error,direction_error_deg,score\n",
+    );
+    let mut anchor_matches_csv = String::from(
+        "a,b,hypothesis_rank,match_index,kind,anchor_a,anchor_b,position_error,direction_error_deg,descriptor_distance_deg,shared_cells,score\n",
     );
     for edge in ordered {
         let tentative =
@@ -2552,8 +2731,16 @@ fn write_frame_hypothesis_csv(
                 5.0,
                 35.0_f64.to_radians(),
             );
+            let anchor_support = topology_anchor_transform_support(
+                &anchors_by_frame[edge.a],
+                &anchors_by_frame[edge.b],
+                hypothesis.transform,
+                6.0,
+                45.0_f64.to_radians(),
+                35.0_f64.to_radians(),
+            );
             hypotheses_csv.push_str(&format!(
-                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
+                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted),
@@ -2582,6 +2769,11 @@ fn write_frame_hypothesis_csv(
                 mean_error,
                 endpoint_support.mean_position_error,
                 endpoint_support.mean_direction_error_degrees,
+                anchor_support.matches.len(),
+                anchor_support.weighted_support,
+                anchor_support.mean_position_error,
+                anchor_support.mean_direction_error_degrees,
+                anchor_support.mean_descriptor_distance_degrees,
                 soft_support.anchor_support,
                 soft_support.geometry_support,
                 soft_support.continuation_support,
@@ -2623,6 +2815,25 @@ fn write_frame_hypothesis_csv(
                     endpoint_match.score,
                 ));
             }
+            for (match_index, anchor_match) in anchor_support.matches.iter().enumerate() {
+                let anchor_a = &anchors_by_frame[edge.a][anchor_match.first];
+                let anchor_b = &anchors_by_frame[edge.b][anchor_match.second];
+                anchor_matches_csv.push_str(&format!(
+                    "{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.5}\n",
+                    frame_name(edge.a),
+                    frame_name(edge.b),
+                    rank + 1,
+                    match_index,
+                    topology_anchor_kind_name(anchor_a.kind),
+                    anchor_a.anchor_index,
+                    anchor_b.anchor_index,
+                    anchor_match.position_error,
+                    anchor_match.direction_error_degrees,
+                    anchor_match.descriptor_distance_degrees,
+                    anchor_match.shared_cells,
+                    anchor_match.score,
+                ));
+            }
             append_hypothesis_inliers(
                 &mut inliers_csv,
                 edge.a,
@@ -2643,6 +2854,10 @@ fn write_frame_hypothesis_csv(
     fs::write(
         output_dir.join("hypothesis-endpoint-matches.csv"),
         endpoint_matches_csv,
+    )?;
+    fs::write(
+        output_dir.join("hypothesis-anchor-descriptor-matches.csv"),
+        anchor_matches_csv,
     )?;
     Ok(())
 }
@@ -2725,6 +2940,253 @@ fn topology_weighted_support(
     ordinary_endpoint: usize,
 ) -> usize {
     ending + ordinary_endpoint + bifurcation * 3 + gap * 2
+}
+
+fn topology_anchor_descriptors(frames: &[FrameInput]) -> Vec<TopologyAnchorDescriptor> {
+    let mut descriptors = Vec::new();
+    for (frame_index, frame) in frames.iter().enumerate() {
+        let mut anchor_index = 0;
+        for event in &frame.topology {
+            match event.kind {
+                RidgeTopologyKind::Ending | RidgeTopologyKind::Bifurcation => {
+                    let kind = match event.kind {
+                        RidgeTopologyKind::Ending => TopologyAnchorKind::Ending,
+                        RidgeTopologyKind::Bifurcation => TopologyAnchorKind::Bifurcation,
+                        RidgeTopologyKind::Gap => unreachable!(),
+                    };
+                    let reference_direction = event.directions.first().copied().unwrap_or(0.0);
+                    descriptors.push(build_topology_anchor_descriptor(
+                        frame,
+                        frame_index,
+                        anchor_index,
+                        kind,
+                        event.x,
+                        event.y,
+                        reference_direction,
+                        event.confidence,
+                        event.directions.clone(),
+                    ));
+                    anchor_index += 1;
+                }
+                RidgeTopologyKind::Gap => {}
+            }
+        }
+    }
+    descriptors
+}
+
+fn topology_anchors_by_frame(
+    frame_count: usize,
+    descriptors: &[TopologyAnchorDescriptor],
+) -> Vec<Vec<TopologyAnchorDescriptor>> {
+    let mut by_frame = vec![Vec::new(); frame_count];
+    for descriptor in descriptors {
+        by_frame[descriptor.frame].push(descriptor.clone());
+    }
+    by_frame
+}
+
+fn build_topology_anchor_descriptor(
+    frame: &FrameInput,
+    frame_index: usize,
+    anchor_index: usize,
+    kind: TopologyAnchorKind,
+    x: f64,
+    y: f64,
+    reference_direction: f64,
+    confidence: f64,
+    branch_directions: Vec<f64>,
+) -> TopologyAnchorDescriptor {
+    const OFFSETS: [f64; 5] = [-12.0, -6.0, 0.0, 6.0, 12.0];
+    let mut cells = Vec::with_capacity(OFFSETS.len() * OFFSETS.len());
+    let cos = reference_direction.cos();
+    let sin = reference_direction.sin();
+    for dy in OFFSETS {
+        for dx in OFFSETS {
+            let sample_x = x + dx * cos - dy * sin;
+            let sample_y = y + dx * sin + dy * cos;
+            let rounded_x = sample_x.round() as isize;
+            let rounded_y = sample_y.round() as isize;
+            let valid = rounded_x >= 0
+                && rounded_y >= 0
+                && rounded_x < WIDTH as isize
+                && rounded_y < HEIGHT as isize;
+            if !valid {
+                cells.push(RidgeFlowCell {
+                    dx,
+                    dy,
+                    relative_orientation: 0.0,
+                    coherence: 0.0,
+                    valid: false,
+                });
+                continue;
+            }
+            let index = rounded_y as usize * WIDTH + rounded_x as usize;
+            let coherence = frame.topology_coherence[index];
+            let orientation = frame.topology_orientation[index];
+            let relative_orientation = (orientation - reference_direction).rem_euclid(PI);
+            cells.push(RidgeFlowCell {
+                dx,
+                dy,
+                relative_orientation,
+                coherence,
+                valid: coherence >= 0.05,
+            });
+        }
+    }
+    TopologyAnchorDescriptor {
+        frame: frame_index,
+        anchor_index,
+        kind,
+        x,
+        y,
+        reference_direction,
+        confidence,
+        branch_directions,
+        cells,
+    }
+}
+
+fn topology_anchor_kind_name(kind: TopologyAnchorKind) -> &'static str {
+    match kind {
+        TopologyAnchorKind::Ending => "ending",
+        TopologyAnchorKind::Bifurcation => "bifurcation",
+    }
+}
+
+fn topology_anchor_transform_support(
+    first: &[TopologyAnchorDescriptor],
+    second: &[TopologyAnchorDescriptor],
+    transform: SimilarityTransform,
+    max_position_error: f64,
+    max_direction_error: f64,
+    max_descriptor_distance: f64,
+) -> AnchorDescriptorSupport {
+    let mut candidates = Vec::new();
+    for (first_index, descriptor) in first.iter().enumerate() {
+        let (predicted_x, predicted_y) = transform.transform_point(descriptor.x, descriptor.y);
+        for (second_index, other) in second.iter().enumerate() {
+            if descriptor.kind != other.kind {
+                continue;
+            }
+            let position_error = (predicted_x - other.x).hypot(predicted_y - other.y);
+            if position_error > max_position_error {
+                continue;
+            }
+            let direction_error =
+                topology_anchor_direction_error(descriptor, other, transform.angle);
+            if direction_error > max_direction_error {
+                continue;
+            }
+            let Some((descriptor_distance, shared_cells)) =
+                topology_anchor_descriptor_distance(descriptor, other)
+            else {
+                continue;
+            };
+            if descriptor_distance > max_descriptor_distance {
+                continue;
+            }
+            let confidence = (descriptor.confidence.max(0.0) * other.confidence.max(0.0)).sqrt();
+            let position_score = (1.0 - position_error / max_position_error).max(0.0);
+            let direction_score = (1.0 - direction_error / max_direction_error).max(0.0);
+            let descriptor_score = (1.0 - descriptor_distance / max_descriptor_distance).max(0.0);
+            let coverage_score = (shared_cells as f64 / 12.0).min(1.0);
+            candidates.push(AnchorDescriptorMatch {
+                first: first_index,
+                second: second_index,
+                position_error,
+                direction_error_degrees: direction_error.to_degrees(),
+                descriptor_distance_degrees: descriptor_distance.to_degrees(),
+                shared_cells,
+                score: confidence
+                    * position_score
+                    * (0.25 + 0.75 * direction_score)
+                    * (0.25 + 0.75 * descriptor_score)
+                    * coverage_score,
+            });
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.position_error.total_cmp(&right.position_error))
+    });
+    let mut used_first = vec![false; first.len()];
+    let mut used_second = vec![false; second.len()];
+    let mut retained = Vec::new();
+    for candidate in candidates {
+        if used_first[candidate.first] || used_second[candidate.second] {
+            continue;
+        }
+        used_first[candidate.first] = true;
+        used_second[candidate.second] = true;
+        retained.push(candidate);
+    }
+    AnchorDescriptorSupport {
+        mean_position_error: retained
+            .iter()
+            .map(|candidate| candidate.position_error)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        mean_direction_error_degrees: retained
+            .iter()
+            .map(|candidate| candidate.direction_error_degrees)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        mean_descriptor_distance_degrees: retained
+            .iter()
+            .map(|candidate| candidate.descriptor_distance_degrees)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        weighted_support: retained.iter().map(|candidate| candidate.score).sum(),
+        matches: retained,
+    }
+}
+
+fn topology_anchor_direction_error(
+    first: &TopologyAnchorDescriptor,
+    second: &TopologyAnchorDescriptor,
+    transform_angle: f64,
+) -> f64 {
+    if first.kind == TopologyAnchorKind::Bifurcation
+        && first.branch_directions.len() == second.branch_directions.len()
+        && !first.branch_directions.is_empty()
+    {
+        soft_direction_set_error(
+            &first.branch_directions,
+            &second.branch_directions,
+            transform_angle,
+        )
+    } else {
+        circular_direction_error(
+            first.reference_direction + transform_angle,
+            second.reference_direction,
+        )
+    }
+}
+
+fn topology_anchor_descriptor_distance(
+    first: &TopologyAnchorDescriptor,
+    second: &TopologyAnchorDescriptor,
+) -> Option<(f64, usize)> {
+    let mut weighted_error = 0.0;
+    let mut weight_sum = 0.0;
+    let mut shared_cells = 0;
+    for (left, right) in first.cells.iter().zip(&second.cells) {
+        if !left.valid || !right.valid {
+            continue;
+        }
+        let weight = (left.coherence * right.coherence).sqrt();
+        if weight <= 0.0 {
+            continue;
+        }
+        let error = axial_angle_delta(left.relative_orientation, right.relative_orientation);
+        weighted_error += error * weight;
+        weight_sum += weight;
+        shared_cells += 1;
+    }
+    (shared_cells >= 6 && weight_sum > 0.0).then_some((weighted_error / weight_sum, shared_cells))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3191,7 +3653,11 @@ fn write_frame_report(
     );
     report = report.replace(
         "- hypothesis-inliers.csv\n",
-        "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n- hypothesis-endpoint-matches.csv\n",
+        "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n- hypothesis-endpoint-matches.csv\n- hypothesis-anchor-descriptor-matches.csv\n",
+    );
+    report = report.replace(
+        "- topology-trace-junctions.csv\n",
+        "- topology-trace-junctions.csv\n- topology-anchor-descriptors.csv\n- topology-anchor-pairwise.csv\n",
     );
     report.push_str(&program_arguments_report());
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;
