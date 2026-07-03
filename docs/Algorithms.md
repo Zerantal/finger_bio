@@ -85,7 +85,7 @@ flowchart TD
     G --> H["Pose graph components<br/>accepted, provisional, expanded, cycle-confirmed edges"]
     H --> H1["output: patches.csv<br/>output: frame-stitch-diagnostics.txt"]
     H --> I["Compose diagnostic mosaics<br/>from accepted poses"]
-    I --> I1["output: contact-sheet.pgm<br/>output: mosaic.pgm<br/>output: mosaic-normalized.pgm<br/>output: mosaic-gabor.pgm"]
+    I --> I1["output: contact-sheet.pgm<br/>output: mosaic.pgm<br/>output: mosaic-layers.tiff<br/>output: mosaic-normalized.pgm<br/>output: mosaic-gabor.pgm"]
     H --> J["Reports"]
     J --> J1["output: frame-stitch-report.txt<br/>output: stitch-report.txt"]
 ```
@@ -131,7 +131,7 @@ frames.
 Important `hypothesis-pairwise.csv` fields include:
 
 ```text
-a,b,descriptor_edge_accepted,hypothesis_rank
+a,b,edge_accepted,topology_anchor_confirmed,hypothesis_rank
 inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality
 angle_deg,tx,ty
 topology_support,topology_weighted_support
@@ -155,14 +155,20 @@ flowchart TD
     B --> B2["maximum average Hamming distance"]
     B --> B3["maximum residual RMS"]
     B --> B4["minimum inlier spread / geometry quality"]
+    B --> B5["descriptor-only anchor-flow promotion gate"]
     B1 --> C{"base edge?"}
     B2 --> C
     B3 --> C
     B4 --> C
     C -- "yes" --> D["accepted edge"]
+    C -- "no" --> J{"hard-topology anchored<br/>ridge-flow agrees?"}
+    B5 --> J
+    J -- "yes" --> K["accepted edge<br/>topology_anchor_confirmed=yes"]
+    J -- "no" --> E
     C -- "no, but plausible" --> E["provisional / corroboration candidate"]
     C -- "no" --> F["rejected edge"]
     D --> G["output: pairwise-matches.csv<br/>accepted=yes, base_accepted=yes"]
+    K --> G2["output: pairwise-matches.csv<br/>accepted=yes, topology_anchor_confirmed=yes"]
     E --> H["output: pairwise-matches.csv<br/>provisional/corroboration fields"]
     F --> I["output: pairwise-matches.csv<br/>accepted=no"]
 ```
@@ -178,6 +184,7 @@ accepted
 descriptor_geometry_accepted
 base_accepted
 relaxed_accepted
+topology_anchor_confirmed
 provisional
 cycle_confirmed
 expanded
@@ -269,14 +276,14 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `topology-junctions.csv` | hard topology extraction | Junction candidates and accepted hard topology context. |
 | `topology-rejections.csv` | hard topology extraction | Rejected local bifurcation-like skeleton junctions. `confidence` is branch topology support from sustained traced arms; `foreground_confidence` and `boundary_distance` report the stricter foreground/contact mask separately. |
 | `topology-trace-junctions.csv` | trace diagnostic | Junction candidates from the older ridge-centre trace mask. |
-| `topology-anchor-descriptors.csv` | topology-anchored ridge-flow audit | 5x5 anchor-relative ridge orientation descriptors extracted around accepted hard bifurcations and ordinary hard endings. Diagnostic only. |
+| `topology-anchor-descriptors.csv` | topology-anchored ridge-flow audit | 5x5 anchor-relative ridge orientation descriptors extracted around accepted hard bifurcations and ordinary hard endings. |
 | `topology-pairwise.csv` | pairwise topology audit | Hard topology and endpoint support under accepted and rejected edge transforms. Ordinary endpoint matches contribute to aggregate topology support; border/uncertain endpoint matches are reported separately. |
-| `topology-anchor-pairwise.csv` | topology-anchored ridge-flow audit | Per edge transform, reports compatible topology-anchor descriptor matches and mean descriptor distance. Diagnostic only. |
+| `topology-anchor-pairwise.csv` | topology-anchored ridge-flow audit | Per edge transform, reports compatible topology-anchor descriptor matches and mean descriptor distance. Stage B can promote a descriptor-only edge only when descriptor geometry is sane and at least two anchor-flow descriptors agree, including one bifurcation anchor. |
 | `hypothesis-pairwise.csv` | RANSAC hypothesis audit | Ranked descriptor transforms with hard, endpoint, and soft topology support metrics. |
 | `hypothesis-inliers.csv` | RANSAC hypothesis audit | Feature-level inlier details for each transform. |
 | `hypothesis-soft-matches.csv` | soft topology audit | Soft-event matches under each transform. |
 | `hypothesis-endpoint-matches.csv` | endpoint topology audit | Endpoint correspondences under each transform, including endpoint class, position error, direction error, and whether the match contributes hard support. |
-| `hypothesis-anchor-descriptor-matches.csv` | topology-anchored ridge-flow audit | Individual topology-anchor descriptor correspondences for each RANSAC hypothesis. Diagnostic only. |
+| `hypothesis-anchor-descriptor-matches.csv` | topology-anchored ridge-flow audit | Individual topology-anchor descriptor correspondences for each RANSAC hypothesis. |
 | `pairwise-matches.csv` | edge acceptance | Best pairwise edge metrics and accepted/provisional state. |
 | `patches.csv` | pose graph | Estimated component and placement for each frame. |
 | `frame-stitch-diagnostics.txt` | pose graph | Human-readable component and isolation diagnostics. |
@@ -284,6 +291,7 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `stitch-report.txt` | run report | Compact accepted-edge list. |
 | `contact-sheet.pgm` | frame stitch composition | Diagnostic grid of input frames. |
 | `mosaic.pgm` | mosaic composition | Diagnostic raw-frame mosaic from accepted poses. |
+| `mosaic-layers.tiff` | mosaic composition | Multi-page transparent RGBA TIFF, one placed raw-frame mosaic layer per page for GIMP/editor inspection. |
 | `mosaic-normalized.pgm` | mosaic composition | Diagnostic normalized mosaic. |
 | `mosaic-gabor.pgm` | mosaic composition | Diagnostic Gabor mosaic. |
 | `mosaic-ground-truth.pgm`, `mosaic-estimated.pgm` | mosaic simulation | Synthetic ground-truth and estimated mosaics. |

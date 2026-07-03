@@ -213,6 +213,7 @@ dependencies = [
  "rand_distr",
  "rayon",
  "serde",
+ "tiff",
  "toml",
 ]
 

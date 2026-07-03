@@ -179,9 +179,14 @@ existing Python diagnostic workflow into the Rust CLI:
   bifurcations and ordinary hard endings. These descriptors sample a small
   anchor-relative orientation/coherence grid and are reported in
   `topology-anchor-descriptors.csv`, `topology-anchor-pairwise.csv`, and
-  `hypothesis-anchor-descriptor-matches.csv`; they are diagnostic-only and do
-  not affect edge acceptance. Soft topology remains diagnostic-only
-  until repeatability and false-pair separation are established.
+  `hypothesis-anchor-descriptor-matches.csv`. In descriptor-only frame
+  stitching they can now promote an otherwise unaccepted edge only when the
+  descriptor geometry is already sane and at least two topology-anchor
+  descriptors agree under the same transform, including one bifurcation anchor.
+  This conservative Stage B gate is reported as `topology_anchor_confirmed` in
+  `pairwise-matches.csv`, `topology-pairwise.csv`, and
+  `topology-anchor-pairwise.csv`. Soft topology remains diagnostic-only until
+  repeatability and false-pair separation are established.
 - `frame-verify` builds a descriptor-only template from graph-supported
   and complementary enrollment frames and writes per-probe, per-subtemplate,
   and template-selection CSVs. Its default coverage policy keeps supported

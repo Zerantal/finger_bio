@@ -149,6 +149,7 @@ pub struct MosaicEdge {
     pub base_accepted: bool,
     pub accepted: bool,
     pub relaxed_accepted: bool,
+    pub topology_anchor_confirmed: bool,
     pub provisional: bool,
     pub cycle_confirmed: bool,
     pub expanded: bool,
@@ -408,6 +409,7 @@ fn measure_edge(
         base_accepted,
         accepted,
         relaxed_accepted,
+        topology_anchor_confirmed: false,
         provisional: false,
         cycle_confirmed: false,
         expanded: false,
@@ -524,6 +526,7 @@ pub fn apply_edge_acceptance(
         edge.provisional = false;
         edge.cycle_confirmed = false;
         edge.expanded = false;
+        edge.topology_anchor_confirmed = false;
         edge.promotion_support = 0;
     }
     for edge in &mut *edges {
@@ -1046,6 +1049,7 @@ mod tests {
             base_accepted: true,
             accepted: false,
             relaxed_accepted: false,
+            topology_anchor_confirmed: false,
             provisional: false,
             cycle_confirmed: false,
             expanded: false,

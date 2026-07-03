@@ -8,7 +8,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::f64::consts::PI;
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
@@ -32,6 +33,21 @@ type AppResult<T> = Result<T, AppError>;
 const WIDTH: usize = FT9201_IMAGE_DIMENSIONS.width;
 const HEIGHT: usize = FT9201_IMAGE_DIMENSIONS.height;
 const FRAME_PIXELS: usize = WIDTH * HEIGHT;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_MATCHES: usize = 2;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_BIFURCATIONS: usize = 1;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_WEIGHTED_SUPPORT: f64 = 0.75;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_POSITION_ERROR: f64 = 3.5;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_DIRECTION_ERROR_DEGREES: f64 = 12.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_DESCRIPTOR_DISTANCE_DEGREES: f64 = 15.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_INLIERS: usize = 4;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_HAMMING: f64 = 32.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_SPREAD: f64 = 8.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_GEOMETRY: f64 = 40.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR: f64 = 0.25;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
+const TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 1.5;
+const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum FrameDescriptorChoice {
@@ -405,6 +421,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     );
     println!("wrote {}", output_dir.join("contact-sheet.pgm").display());
     println!("wrote {}", output_dir.join("mosaic.pgm").display());
+    println!("wrote {}", output_dir.join("mosaic-layers.tiff").display());
     println!("wrote {}", output_dir.join("stitch-report.txt").display());
     Ok(())
 }
@@ -1821,6 +1838,7 @@ fn write_frame_stitch(
         .collect();
     let acceptance_config = params.to_acceptance_config();
     apply_edge_acceptance(frames.len(), &mut edges, acceptance_config);
+    apply_topology_anchor_corroboration(frames, &mut edges);
     write_frame_acceptance_diagnostics(
         output_dir,
         frames,
@@ -1843,6 +1861,7 @@ fn write_frame_stitch(
         .collect();
     let (mosaic, _, _) = compose_mosaic(&normalized, None, &placed)?;
     mosaic.save_pgm(output_dir.join("mosaic.pgm"))?;
+    write_layered_mosaic_tiff(&output_dir.join("mosaic-layers.tiff"), &normalized, &placed)?;
     let preprocessed = frames
         .iter()
         .map(|frame| frame.normalized.clone())
@@ -2547,7 +2566,7 @@ fn write_frame_topology_anchor_pairwise_csv(
     let anchor_descriptors = topology_anchor_descriptors(frames);
     let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
     let mut csv = String::from(
-        "a,b,descriptor_edge_accepted,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
+        "a,b,edge_accepted,topology_anchor_confirmed,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
     );
     for edge in edges {
         let support = topology_anchor_transform_support(
@@ -2559,10 +2578,11 @@ fn write_frame_topology_anchor_pairwise_csv(
             35.0_f64.to_radians(),
         );
         csv.push_str(&format!(
-            "{},{},{},{},{:.4},{:.2},{:.2},{:.2}\n",
+            "{},{},{},{},{},{:.4},{:.2},{:.2},{:.2}\n",
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted),
+            yes_no(edge.topology_anchor_confirmed),
             support.matches.len(),
             support.weighted_support,
             support.mean_position_error,
@@ -2572,6 +2592,70 @@ fn write_frame_topology_anchor_pairwise_csv(
     }
     fs::write(output_dir.join("topology-anchor-pairwise.csv"), csv)?;
     Ok(())
+}
+
+fn apply_topology_anchor_corroboration(frames: &[FrameInput], edges: &mut [MosaicEdge]) {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
+    for edge in edges {
+        if !topology_anchor_corroboration_candidate(edge) {
+            continue;
+        }
+        let support = topology_anchor_transform_support(
+            &anchors_by_frame[edge.a],
+            &anchors_by_frame[edge.b],
+            edge.transform_ab,
+            6.0,
+            45.0_f64.to_radians(),
+            35.0_f64.to_radians(),
+        );
+        if topology_anchor_support_promotes(
+            &anchors_by_frame[edge.a],
+            &support,
+            TOPOLOGY_ANCHOR_PROMOTE_MIN_MATCHES,
+            TOPOLOGY_ANCHOR_PROMOTE_MIN_BIFURCATIONS,
+        ) {
+            edge.accepted = true;
+            edge.topology_anchor_confirmed = true;
+            edge.promotion_support = support.matches.len();
+        }
+    }
+}
+
+fn topology_anchor_corroboration_candidate(edge: &MosaicEdge) -> bool {
+    edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
+        && !edge.accepted
+        && edge.inliers >= TOPOLOGY_ANCHOR_PROMOTE_MIN_INLIERS
+        && edge.average_hamming <= TOPOLOGY_ANCHOR_PROMOTE_MAX_HAMMING
+        && edge.residual_rms <= TOPOLOGY_ANCHOR_PROMOTE_MAX_RESIDUAL
+        && edge.inlier_spread >= TOPOLOGY_ANCHOR_PROMOTE_MIN_SPREAD
+        && edge.geometry_score >= TOPOLOGY_ANCHOR_PROMOTE_MIN_GEOMETRY
+        && edge.neighbor_consistency >= TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR
+        && edge.orientation_rms_degrees <= TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
+        && edge.pair_distance_rms <= TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS
+}
+
+fn topology_anchor_support_promotes(
+    first_anchors: &[TopologyAnchorDescriptor],
+    support: &AnchorDescriptorSupport,
+    min_matches: usize,
+    min_bifurcations: usize,
+) -> bool {
+    if support.matches.len() < min_matches {
+        return false;
+    }
+    let bifurcations = support
+        .matches
+        .iter()
+        .filter(|matched| first_anchors[matched.first].kind == TopologyAnchorKind::Bifurcation)
+        .count();
+    bifurcations >= min_bifurcations
+        && support.weighted_support >= TOPOLOGY_ANCHOR_PROMOTE_MIN_WEIGHTED_SUPPORT
+        && support.mean_position_error <= TOPOLOGY_ANCHOR_PROMOTE_MAX_POSITION_ERROR
+        && support.mean_direction_error_degrees
+            <= TOPOLOGY_ANCHOR_PROMOTE_MAX_DIRECTION_ERROR_DEGREES
+        && support.mean_descriptor_distance_degrees
+            <= TOPOLOGY_ANCHOR_PROMOTE_MAX_DESCRIPTOR_DISTANCE_DEGREES
 }
 
 fn topology_junction_rejection_reason_name(
@@ -2620,7 +2704,7 @@ fn write_frame_topology_pairwise_csv(
     let anchor_descriptors = topology_anchor_descriptors(frames);
     let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
     let mut csv = String::from(
-        "a,b,descriptor_edge_accepted,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
+        "a,b,edge_accepted,topology_anchor_confirmed,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
     );
     for edge in edges {
         let (ending, bifurcation, gap, mean_error) = topology_transform_support(
@@ -2645,10 +2729,11 @@ fn write_frame_topology_pairwise_csv(
             35.0_f64.to_radians(),
         );
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2}\n",
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted),
+            yes_no(edge.topology_anchor_confirmed),
             ending + bifurcation + gap + endpoint_support.ordinary_support,
             topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support),
             ending,
@@ -2688,7 +2773,7 @@ fn write_frame_hypothesis_csv(
             .then_with(|| right.score.total_cmp(&left.score))
     });
     let mut hypotheses_csv = String::from(
-        "a,b,descriptor_edge_accepted,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
+        "a,b,edge_accepted,topology_anchor_confirmed,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
     );
     let mut inliers_csv = String::from(
         "a,b,hypothesis_rank,match_index,feature_a,feature_b,descriptor_distance,ax,ay,bx,by,predicted_bx,predicted_by,residual\n",
@@ -2740,10 +2825,11 @@ fn write_frame_hypothesis_csv(
                 35.0_f64.to_radians(),
             );
             hypotheses_csv.push_str(&format!(
-                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
+                "{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted),
+                yes_no(edge.topology_anchor_confirmed),
                 rank + 1,
                 hypothesis.inliers.len(),
                 average_hamming_distance(
@@ -3552,7 +3638,7 @@ fn write_frame_pairwise_csv(
             .then_with(|| right.score.total_cmp(&left.score))
     });
     let mut csv = String::from(
-        "a,b,evidence_kind,descriptor_geometry_accepted,descriptor_corroboration_candidate,component_id,accepted,base_accepted,relaxed_accepted,provisional,cycle_confirmed,expanded,promotion_support,inliers,distinct_hypotheses,second_best_inliers,inlier_margin,hypothesis_score_margin,orientation_rms_deg,pair_distance_rms,avg_hamming,avg_spectral,residual_rms,inlier_spread,estimated_overlap_ratio,overlap_ncc,overlap_corr,overlap_pixels,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty\n",
+        "a,b,evidence_kind,descriptor_geometry_accepted,descriptor_corroboration_candidate,component_id,accepted,base_accepted,relaxed_accepted,topology_anchor_confirmed,provisional,cycle_confirmed,expanded,promotion_support,inliers,distinct_hypotheses,second_best_inliers,inlier_margin,hypothesis_score_margin,orientation_rms_deg,pair_distance_rms,avg_hamming,avg_spectral,residual_rms,inlier_spread,estimated_overlap_ratio,overlap_ncc,overlap_corr,overlap_pixels,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty\n",
     );
     for edge in ordered {
         let component = if edge.accepted && ids[edge.a] == ids[edge.b] {
@@ -3561,7 +3647,7 @@ fn write_frame_pairwise_csv(
             0
         };
         csv.push_str(&format!(
-            "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.4},{:.2},{:.2},{:.3},{:.4},{:.4},{},{:.3},{},{},{:.2},{:.2},{:.2},{:.2},{:.2}\n",
+            "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.4},{:.2},{:.2},{:.3},{:.4},{:.4},{},{:.3},{},{},{:.2},{:.2},{:.2},{:.2},{:.2}\n",
             frame_name(edge.a),
             frame_name(edge.b),
             edge.evidence_kind,
@@ -3571,6 +3657,7 @@ fn write_frame_pairwise_csv(
             yes_no(edge.accepted),
             yes_no(edge.base_accepted),
             yes_no(edge.relaxed_accepted),
+            yes_no(edge.topology_anchor_confirmed),
             yes_no(edge.provisional),
             yes_no(edge.cycle_confirmed),
             yes_no(edge.expanded),
@@ -3619,7 +3706,7 @@ fn write_frame_report(
         .sum::<f64>()
         / frames.len().max(1) as f64;
     let mut report = format!(
-        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
+        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\nmosaic_render_scale: {}x\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-layers.tiff\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nMosaic images are rendered on an upscaled diagnostic canvas with bilinear sampling for frame intensities and nearest-neighbour sampling for foreground masks. This improves visual quality only; descriptor matching and edge acceptance use the original frame geometry. `mosaic-layers.tiff` stores each placed raw-frame mosaic layer as a transparent RGBA TIFF page for inspection in image editors such as GIMP.\n\nTopology-anchor confirmation can promote a descriptor-only edge only when descriptor geometry is already sane and at least two hard-topology anchored ridge-flow descriptors agree, including one bifurcation anchor. Source pixels are not used for pair acceptance.\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
         if edges
             .first()
             .is_some_and(|edge| edge.evidence_kind == EdgeEvidenceKind::ImageAssisted)
@@ -3631,6 +3718,7 @@ fn write_frame_report(
         topology_polarity_name(topology_polarity),
         WIDTH,
         HEIGHT,
+        FRAME_STITCH_MOSAIC_RENDER_SCALE,
         frames.len(),
         placed,
         edges.len(),
@@ -3640,6 +3728,10 @@ fn write_frame_report(
             .filter(|edge| edge.descriptor_corroboration_candidate)
             .count(),
         edges.iter().filter(|edge| edge.accepted).count(),
+        edges
+            .iter()
+            .filter(|edge| edge.topology_anchor_confirmed)
+            .count(),
         edges.iter().filter(|edge| edge.provisional).count(),
         edges.iter().filter(|edge| edge.cycle_confirmed).count(),
         edges.iter().filter(|edge| edge.expanded).count(),
@@ -5907,7 +5999,42 @@ fn edge_image(image: &GrayImage, width: usize, height: usize) -> GrayImage {
 }
 
 fn rotate(image: &GrayImage, angle_degrees: f64) -> Vec<Option<u8>> {
+    rotate_scaled_nearest(image, angle_degrees, 1)
+}
+
+fn rotate_scaled_nearest(image: &GrayImage, angle_degrees: f64, scale: usize) -> Vec<Option<u8>> {
+    let scale = scale.max(1);
     if angle_degrees == 0.0 {
+        return scale_image_nearest(image, scale);
+    }
+    let angle = angle_degrees.to_radians();
+    let cosine = angle.cos();
+    let sine = angle.sin();
+    let cx = (image.width() - 1) as f64 / 2.0;
+    let cy = (image.height() - 1) as f64 / 2.0;
+    let out_width = image.width() * scale;
+    let out_height = image.height() * scale;
+    let mut output = vec![None; out_width * out_height];
+    for y in 0..out_height {
+        let yy = scaled_output_coordinate(y, scale) - cy;
+        for x in 0..out_width {
+            let xx = scaled_output_coordinate(x, scale) - cx;
+            let sx = cosine * xx + sine * yy + cx;
+            let sy = -sine * xx + cosine * yy + cy;
+            let ix = sx.round_ties_even() as isize;
+            let iy = sy.round_ties_even() as isize;
+            if ix >= 0 && iy >= 0 && ix < image.width() as isize && iy < image.height() as isize {
+                output[y * out_width + x] =
+                    Some(image.pixels()[iy as usize * image.width() + ix as usize]);
+            }
+        }
+    }
+    output
+}
+
+fn rotate_scaled_bilinear(image: &GrayImage, angle_degrees: f64, scale: usize) -> Vec<Option<u8>> {
+    let scale = scale.max(1);
+    if angle_degrees == 0.0 && scale == 1 {
         return image.pixels().iter().copied().map(Some).collect();
     }
     let angle = angle_degrees.to_radians();
@@ -5915,22 +6042,58 @@ fn rotate(image: &GrayImage, angle_degrees: f64) -> Vec<Option<u8>> {
     let sine = angle.sin();
     let cx = (image.width() - 1) as f64 / 2.0;
     let cy = (image.height() - 1) as f64 / 2.0;
-    let mut output = vec![None; image.width() * image.height()];
-    for y in 0..image.height() {
-        let yy = y as f64 - cy;
-        for x in 0..image.width() {
-            let xx = x as f64 - cx;
+    let out_width = image.width() * scale;
+    let out_height = image.height() * scale;
+    let mut output = vec![None; out_width * out_height];
+    for y in 0..out_height {
+        let yy = scaled_output_coordinate(y, scale) - cy;
+        for x in 0..out_width {
+            let xx = scaled_output_coordinate(x, scale) - cx;
             let sx = cosine * xx + sine * yy + cx;
             let sy = -sine * xx + cosine * yy + cy;
-            let ix = sx.round_ties_even() as isize;
-            let iy = sy.round_ties_even() as isize;
-            if ix >= 0 && iy >= 0 && ix < image.width() as isize && iy < image.height() as isize {
-                output[y * image.width() + x] =
-                    Some(image.pixels()[iy as usize * image.width() + ix as usize]);
-            }
+            output[y * out_width + x] = bilinear_sample(image, sx, sy);
         }
     }
     output
+}
+
+fn scale_image_nearest(image: &GrayImage, scale: usize) -> Vec<Option<u8>> {
+    let out_width = image.width() * scale;
+    let out_height = image.height() * scale;
+    let mut output = vec![None; out_width * out_height];
+    for y in 0..out_height {
+        let source_y = y / scale;
+        for x in 0..out_width {
+            let source_x = x / scale;
+            output[y * out_width + x] = Some(image.pixels()[source_y * image.width() + source_x]);
+        }
+    }
+    output
+}
+
+fn scaled_output_coordinate(value: usize, scale: usize) -> f64 {
+    (value as f64 + 0.5) / scale as f64 - 0.5
+}
+
+fn bilinear_sample(image: &GrayImage, x: f64, y: f64) -> Option<u8> {
+    if !(0.0..=(image.width() - 1) as f64).contains(&x)
+        || !(0.0..=(image.height() - 1) as f64).contains(&y)
+    {
+        return None;
+    }
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(image.width() - 1);
+    let y1 = (y0 + 1).min(image.height() - 1);
+    let wx = x - x0 as f64;
+    let wy = y - y0 as f64;
+    let top_left = f64::from(image.pixels()[y0 * image.width() + x0]);
+    let top_right = f64::from(image.pixels()[y0 * image.width() + x1]);
+    let bottom_left = f64::from(image.pixels()[y1 * image.width() + x0]);
+    let bottom_right = f64::from(image.pixels()[y1 * image.width() + x1]);
+    let top = top_left.mul_add(1.0 - wx, top_right * wx);
+    let bottom = bottom_left.mul_add(1.0 - wx, bottom_right * wx);
+    Some(top.mul_add(1.0 - wy, bottom * wy).round().clamp(0.0, 255.0) as u8)
 }
 
 fn downsample(
@@ -6084,7 +6247,15 @@ fn compose_mosaic(
             used.push((index, *x, *y, *angle));
         }
     }
-    let (mosaic, width, height, _) = compose_used_mosaic(frames, foregrounds, &used)?;
+    let (mosaic, width, height, _) = compose_used_mosaic(
+        frames,
+        foregrounds,
+        &used,
+        MosaicRenderOptions {
+            scale: FRAME_STITCH_MOSAIC_RENDER_SCALE,
+            smooth_pixels: true,
+        },
+    )?;
     Ok((mosaic, width, height))
 }
 
@@ -6104,27 +6275,156 @@ fn compose_mosaic_with_occupied(
             )
         })
         .collect();
-    compose_used_mosaic(frames, foregrounds, &used)
+    compose_used_mosaic(
+        frames,
+        foregrounds,
+        &used,
+        MosaicRenderOptions {
+            scale: 1,
+            smooth_pixels: false,
+        },
+    )
+}
+
+fn write_layered_mosaic_tiff(
+    path: &Path,
+    frames: &[GrayImage],
+    placements: &[Option<(isize, isize, f64)>],
+) -> AppResult<()> {
+    let used: Vec<_> = placements
+        .iter()
+        .enumerate()
+        .filter_map(|(index, placement)| placement.map(|(x, y, angle)| (index, x, y, angle)))
+        .collect();
+    let file = File::create(path)?;
+    let writer = BufWriter::new(file);
+    let mut tiff = tiff::encoder::TiffEncoder::new(writer)?;
+    if used.is_empty() {
+        tiff.write_image::<tiff::encoder::colortype::RGBA8>(1, 1, &[255, 255, 255, 0])?;
+        return Ok(());
+    }
+    let scale = FRAME_STITCH_MOSAIC_RENDER_SCALE;
+    let canvas = mosaic_render_canvas(frames, &used, scale);
+    for (frame_index, x0, y0, angle) in used {
+        let frame = &frames[frame_index];
+        let frame_width = frame.width() * scale;
+        let frame_height = frame.height() * scale;
+        let rotated = rotate_scaled_bilinear(frame, angle, scale);
+        let mut layer = vec![0_u8; canvas.width * canvas.height * 4];
+        for pixel in layer.chunks_exact_mut(4) {
+            pixel[0] = 255;
+            pixel[1] = 255;
+            pixel[2] = 255;
+            pixel[3] = 0;
+        }
+        let scaled_x0 = x0 * scale as isize;
+        let scaled_y0 = y0 * scale as isize;
+        for y in 0..frame_height {
+            for x in 0..frame_width {
+                let Some(value) = rotated[y * frame_width + x] else {
+                    continue;
+                };
+                let output_x = (scaled_x0 - canvas.min_x) as usize + x;
+                let output_y = (scaled_y0 - canvas.min_y) as usize + y;
+                let output = (output_y * canvas.width + output_x) * 4;
+                layer[output] = value;
+                layer[output + 1] = value;
+                layer[output + 2] = value;
+                layer[output + 3] = 255;
+            }
+        }
+        let label = layered_mosaic_label(frame_index, x0, y0, angle);
+        let mut image = tiff.new_image::<tiff::encoder::colortype::RGBA8>(
+            canvas.width as u32,
+            canvas.height as u32,
+        )?;
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::ImageDescription, label.as_str())?;
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::Unknown(285), label.as_str())?;
+        image.write_data(&layer)?;
+    }
+    Ok(())
+}
+
+fn layered_mosaic_label(frame_index: usize, x: isize, y: isize, angle_degrees: f64) -> String {
+    format!(
+        "{} x={:+} y={:+} angle={:+.2}",
+        frame_name(frame_index),
+        x,
+        y,
+        angle_degrees
+    )
+}
+
+#[derive(Clone, Copy)]
+struct MosaicRenderOptions {
+    scale: usize,
+    smooth_pixels: bool,
+}
+
+#[derive(Clone, Copy)]
+struct MosaicRenderCanvas {
+    min_x: isize,
+    min_y: isize,
+    width: usize,
+    height: usize,
+}
+
+fn mosaic_render_canvas(
+    frames: &[GrayImage],
+    used: &[(usize, isize, isize, f64)],
+    scale: usize,
+) -> MosaicRenderCanvas {
+    let mut corners = Vec::new();
+    for (index, x0, y0, _) in used {
+        let frame = &frames[*index];
+        let frame_width = frame.width() * scale;
+        let frame_height = frame.height() * scale;
+        let scaled_x = *x0 * scale as isize;
+        let scaled_y = *y0 * scale as isize;
+        corners.push((scaled_x, scaled_y));
+        corners.push((
+            scaled_x + frame_width as isize,
+            scaled_y + frame_height as isize,
+        ));
+    }
+    let min_x = corners.iter().map(|(x, _)| *x).min().unwrap_or(0);
+    let min_y = corners.iter().map(|(_, y)| *y).min().unwrap_or(0);
+    let max_x = corners.iter().map(|(x, _)| *x).max().unwrap_or(1);
+    let max_y = corners.iter().map(|(_, y)| *y).max().unwrap_or(1);
+    MosaicRenderCanvas {
+        min_x,
+        min_y,
+        width: (max_x - min_x).max(1) as usize,
+        height: (max_y - min_y).max(1) as usize,
+    }
 }
 
 fn compose_used_mosaic(
     frames: &[GrayImage],
     foregrounds: Option<&[GrayImage]>,
     used: &[(usize, isize, isize, f64)],
+    options: MosaicRenderOptions,
 ) -> AppResult<(GrayImage, usize, usize, usize)> {
-    let mut corners = Vec::new();
+    let scale = options.scale.max(1);
     let mut rotated = Vec::new();
-    for (index, x0, y0, angle) in used {
+    for (index, _, _, angle) in used {
         let frame = &frames[*index];
-        let frame_width = frame.width();
-        let frame_height = frame.height();
-        let image = rotate(frame, *angle);
-        let foreground = foregrounds.map(|foregrounds| rotate(&foregrounds[*index], *angle));
+        let frame_width = frame.width() * scale;
+        let frame_height = frame.height() * scale;
+        let image = if options.smooth_pixels {
+            rotate_scaled_bilinear(frame, *angle, scale)
+        } else {
+            rotate_scaled_nearest(frame, *angle, scale)
+        };
+        let foreground = foregrounds
+            .map(|foregrounds| rotate_scaled_nearest(&foregrounds[*index], *angle, scale));
         rotated.push((*index, image, foreground, frame_width, frame_height));
-        corners.push((*x0, *y0));
-        corners.push((*x0 + frame_width as isize, *y0 + frame_height as isize));
     }
-    if corners.is_empty() {
+    if used.is_empty() {
         let image = GrayImage::new(
             finger_bio_core::ImageDimensions {
                 width: 1,
@@ -6134,24 +6434,23 @@ fn compose_used_mosaic(
         )?;
         return Ok((image, 1, 1, 0));
     }
-    let min_x = corners.iter().map(|(x, _)| *x).min().unwrap();
-    let min_y = corners.iter().map(|(_, y)| *y).min().unwrap();
-    let max_x = corners.iter().map(|(x, _)| *x).max().unwrap();
-    let max_y = corners.iter().map(|(_, y)| *y).max().unwrap();
-    let out_width = (max_x - min_x) as usize;
-    let out_height = (max_y - min_y) as usize;
+    let canvas = mosaic_render_canvas(frames, used, scale);
+    let out_width = canvas.width;
+    let out_height = canvas.height;
     let mut pixels = vec![255_u8; out_width * out_height];
     let mut support = vec![-1_i16; out_width * out_height];
     for ((_, x0, y0, _), (_, image, foreground, frame_width, frame_height)) in
         used.iter().zip(rotated.iter())
     {
+        let scaled_x0 = *x0 * scale as isize;
+        let scaled_y0 = *y0 * scale as isize;
         for y in 0..*frame_height {
             for x in 0..*frame_width {
                 let Some(value) = image[y * frame_width + x] else {
                     continue;
                 };
-                let ox = (*x0 - min_x) as usize + x;
-                let oy = (*y0 - min_y) as usize + y;
+                let ox = (scaled_x0 - canvas.min_x) as usize + x;
+                let oy = (scaled_y0 - canvas.min_y) as usize + y;
                 let index = oy * out_width + ox;
                 let candidate_support = foreground
                     .as_ref()
