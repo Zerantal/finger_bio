@@ -48,6 +48,8 @@ const TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR: f64 = 0.25;
 const TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 1.5;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
+const TOPOLOGY_ANCHOR_DESCRIPTOR_SPACING: f64 = 8.0;
+const TOPOLOGY_ANCHOR_DESCRIPTOR_RADIUS: f64 = 96.0;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum FrameDescriptorChoice {
@@ -3083,12 +3085,12 @@ fn build_topology_anchor_descriptor(
     confidence: f64,
     branch_directions: Vec<f64>,
 ) -> TopologyAnchorDescriptor {
-    const OFFSETS: [f64; 5] = [-12.0, -6.0, 0.0, 6.0, 12.0];
-    let mut cells = Vec::with_capacity(OFFSETS.len() * OFFSETS.len());
+    let offsets = topology_anchor_descriptor_offsets();
+    let mut cells = Vec::with_capacity(offsets.len() * offsets.len());
     let cos = reference_direction.cos();
     let sin = reference_direction.sin();
-    for dy in OFFSETS {
-        for dx in OFFSETS {
+    for dy in &offsets {
+        for dx in &offsets {
             let sample_x = x + dx * cos - dy * sin;
             let sample_y = y + dx * sin + dy * cos;
             let rounded_x = sample_x.round() as isize;
@@ -3099,8 +3101,8 @@ fn build_topology_anchor_descriptor(
                 && rounded_y < HEIGHT as isize;
             if !valid {
                 cells.push(RidgeFlowCell {
-                    dx,
-                    dy,
+                    dx: *dx,
+                    dy: *dy,
                     relative_orientation: 0.0,
                     coherence: 0.0,
                     valid: false,
@@ -3111,12 +3113,13 @@ fn build_topology_anchor_descriptor(
             let coherence = frame.topology_coherence[index];
             let orientation = frame.topology_orientation[index];
             let relative_orientation = (orientation - reference_direction).rem_euclid(PI);
+            let hard_ridge = frame.topology_binary.pixels()[index] > 0;
             cells.push(RidgeFlowCell {
-                dx,
-                dy,
+                dx: *dx,
+                dy: *dy,
                 relative_orientation,
                 coherence,
-                valid: coherence >= 0.05,
+                valid: hard_ridge && coherence >= 0.05,
             });
         }
     }
@@ -3131,6 +3134,14 @@ fn build_topology_anchor_descriptor(
         branch_directions,
         cells,
     }
+}
+
+fn topology_anchor_descriptor_offsets() -> Vec<f64> {
+    let steps =
+        (TOPOLOGY_ANCHOR_DESCRIPTOR_RADIUS / TOPOLOGY_ANCHOR_DESCRIPTOR_SPACING).ceil() as isize;
+    (-steps..=steps)
+        .map(|step| step as f64 * TOPOLOGY_ANCHOR_DESCRIPTOR_SPACING)
+        .collect()
 }
 
 fn topology_anchor_kind_name(kind: TopologyAnchorKind) -> &'static str {
@@ -4349,11 +4360,43 @@ fn write_frame_feature_visualizations(
             frame.topology_binary.height(),
             topology_evidence_rgb(&frame.topology_binary, &frame.topology_uncertainty),
         ),
-        gallery_tile_from_rgb(
+        gallery_tile_from_rgb_with_annotations(
+            "Topology orientation field",
+            frame.topology_gabor.width(),
+            frame.topology_gabor.height(),
+            gray_to_rgb(frame.topology_gabor.pixels()),
+            topology_orientation_field_annotations(
+                frame.topology_gabor.width(),
+                frame.topology_gabor.height(),
+                &frame.topology_orientation,
+                &frame.topology_coherence,
+            ),
+            vec![LegendEntry::new([34, 211, 238], "local ridge/valley axis")],
+        ),
+        gallery_tile_from_rgb_with_annotations(
+            "Topology anchor descriptors",
+            frame.topology_gabor.width(),
+            frame.topology_gabor.height(),
+            gray_to_rgb(frame.topology_gabor.pixels()),
+            topology_anchor_descriptor_annotations(frame),
+            vec![
+                LegendEntry::new([244, 63, 94], "bifurcation anchor + arms"),
+                LegendEntry::new([34, 211, 238], "ending anchor + direction"),
+                LegendEntry::new([74, 222, 128], "hard-ridge descriptor sample axis"),
+            ],
+        ),
+        gallery_tile_from_rgb_with_annotations(
             "Skeleton overlay",
             frame.raw.width(),
             frame.raw.height(),
             draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, [255, 255, 0]),
+            topology_annotations(&frame.topology),
+            vec![
+                LegendEntry::new([255, 255, 0], "skeleton"),
+                LegendEntry::new([34, 211, 238], "ending + direction"),
+                LegendEntry::new([244, 63, 94], "bifurcation arms"),
+                LegendEntry::new([74, 222, 128], "gap"),
+            ],
         ),
         gallery_tile_with_annotations(
             "Topology endpoints",
@@ -4378,24 +4421,41 @@ fn write_frame_feature_visualizations(
         gallery_tile_with_annotations(
             "Junction candidates",
             &frame.raw,
-            topology_candidate_annotations(&frame.topology_junction_candidates, &frame.topology),
+            topology_candidate_annotations(
+                &frame.topology_junction_candidates,
+                &frame.topology_junction_rejections,
+                &frame.topology,
+            ),
             vec![
                 LegendEntry::new([251, 146, 60], "candidate"),
+                LegendEntry::new([249, 115, 22], "rejected sustained arms"),
                 LegendEntry::new([244, 63, 94], "accepted bifurcation"),
                 LegendEntry::new([34, 211, 238], "accepted ending"),
             ],
         ),
-        gallery_tile_from_rgb(
+        gallery_tile_from_rgb_with_annotations(
             "Trace mask overlay",
             frame.raw.width(),
             frame.raw.height(),
             draw_mask_overlay_color(&frame.raw, &frame.topology_trace_mask, [255, 128, 0]),
+            topology_candidate_annotations(
+                &frame.topology_trace_junction_candidates,
+                &[],
+                &frame.topology,
+            ),
+            vec![
+                LegendEntry::new([255, 128, 0], "trace mask"),
+                LegendEntry::new([251, 146, 60], "trace candidate arms"),
+                LegendEntry::new([244, 63, 94], "accepted bifurcation"),
+                LegendEntry::new([34, 211, 238], "accepted ending"),
+            ],
         ),
         gallery_tile_with_annotations(
             "Trace junction candidates",
             &frame.raw,
             topology_candidate_annotations(
                 &frame.topology_trace_junction_candidates,
+                &[],
                 &frame.topology,
             ),
             vec![
@@ -4541,6 +4601,24 @@ fn gallery_tile_from_rgb(
         pixels,
         annotations: Vec::new(),
         legend: Vec::new(),
+    }
+}
+
+fn gallery_tile_from_rgb_with_annotations(
+    caption: &'static str,
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+    annotations: Vec<GalleryAnnotation>,
+    legend: Vec<LegendEntry>,
+) -> GalleryTile {
+    GalleryTile {
+        caption,
+        width,
+        height,
+        pixels,
+        annotations,
+        legend,
     }
 }
 
@@ -4757,6 +4835,18 @@ fn flow_node_specs() -> Vec<FlowNodeSpec> {
             y: 220,
         },
         FlowNodeSpec {
+            id: "topology_orientation",
+            caption: "Topology orientation field",
+            x: 716,
+            y: 20,
+        },
+        FlowNodeSpec {
+            id: "topology_anchor_descriptors",
+            caption: "Topology anchor descriptors",
+            x: 944,
+            y: 20,
+        },
+        FlowNodeSpec {
             id: "spectral",
             caption: "Spectral descriptors",
             x: 716,
@@ -4842,6 +4932,10 @@ fn flow_edge_specs() -> Vec<FlowEdgeSpec> {
             to: "topology_uncertainty",
         },
         FlowEdgeSpec {
+            from: "gabor",
+            to: "topology_orientation",
+        },
+        FlowEdgeSpec {
             from: "topology_binary",
             to: "topology_evidence",
         },
@@ -4856,6 +4950,18 @@ fn flow_edge_specs() -> Vec<FlowEdgeSpec> {
         FlowEdgeSpec {
             from: "skeleton",
             to: "hard_events",
+        },
+        FlowEdgeSpec {
+            from: "topology_orientation",
+            to: "hard_events",
+        },
+        FlowEdgeSpec {
+            from: "hard_events",
+            to: "topology_anchor_descriptors",
+        },
+        FlowEdgeSpec {
+            from: "topology_orientation",
+            to: "topology_anchor_descriptors",
         },
         FlowEdgeSpec {
             from: "skeleton",
@@ -5559,10 +5665,10 @@ fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<GalleryAnnot
         annotations.push(GalleryAnnotation::Arrow {
             x0: endpoint.x,
             y0: endpoint.y,
-            x1: endpoint.x + endpoint.outward_direction.cos() * 5.5,
-            y1: endpoint.y + endpoint.outward_direction.sin() * 5.5,
+            x1: endpoint.x + endpoint.outward_direction.cos() * 10.0,
+            y1: endpoint.y + endpoint.outward_direction.sin() * 10.0,
             color,
-            width: 2,
+            width: 3,
         });
     }
     annotations
@@ -5590,10 +5696,10 @@ fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<GalleryAnnotation>
             annotations.push(GalleryAnnotation::Arrow {
                 x0: event.x,
                 y0: event.y,
-                x1: event.x + direction.cos() * 6.0,
-                y1: event.y + direction.sin() * 6.0,
+                x1: event.x + direction.cos() * topology_direction_length(event.kind),
+                y1: event.y + direction.sin() * topology_direction_length(event.kind),
                 color,
-                width: 2,
+                width: 3,
             });
         }
         annotations.push(GalleryAnnotation::Cross {
@@ -5629,10 +5735,10 @@ fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<GalleryAnnotat
             annotations.push(GalleryAnnotation::Arrow {
                 x0: event.x,
                 y0: event.y,
-                x1: event.x + direction.cos() * 7.0,
-                y1: event.y + direction.sin() * 7.0,
+                x1: event.x + direction.cos() * soft_topology_direction_length(event.kind),
+                y1: event.y + direction.sin() * soft_topology_direction_length(event.kind),
                 color,
-                width: 2,
+                width: 3,
             });
         }
         annotations.push(GalleryAnnotation::Cross {
@@ -5648,6 +5754,7 @@ fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<GalleryAnnotat
 
 fn topology_candidate_annotations(
     candidates: &[RidgeTopologyEvent],
+    rejections: &[TopologyJunctionRejection],
     accepted: &[RidgeTopologyEvent],
 ) -> Vec<GalleryAnnotation> {
     let mut annotations = Vec::new();
@@ -5663,10 +5770,29 @@ fn topology_candidate_annotations(
             annotations.push(GalleryAnnotation::Arrow {
                 x0: event.x,
                 y0: event.y,
-                x1: event.x + direction.cos() * 5.0,
-                y1: event.y + direction.sin() * 5.0,
+                x1: event.x + direction.cos() * 10.0,
+                y1: event.y + direction.sin() * 10.0,
                 color: [251, 146, 60],
-                width: 1,
+                width: 2,
+            });
+        }
+    }
+    for rejection in rejections {
+        annotations.push(GalleryAnnotation::Cross {
+            x: rejection.x,
+            y: rejection.y,
+            color: [249, 115, 22],
+            radius: 2.5,
+            width: 2,
+        });
+        for direction in &rejection.sustained_branch_directions {
+            annotations.push(GalleryAnnotation::Arrow {
+                x0: rejection.x,
+                y0: rejection.y,
+                x1: rejection.x + direction.cos() * 10.0,
+                y1: rejection.y + direction.sin() * 10.0,
+                color: [249, 115, 22],
+                width: 2,
             });
         }
     }
@@ -5676,6 +5802,16 @@ fn topology_candidate_annotations(
             RidgeTopologyKind::Bifurcation => [244, 63, 94],
             RidgeTopologyKind::Gap => [74, 222, 128],
         };
+        for direction in &event.directions {
+            annotations.push(GalleryAnnotation::Arrow {
+                x0: event.x,
+                y0: event.y,
+                x1: event.x + direction.cos() * topology_direction_length(event.kind),
+                y1: event.y + direction.sin() * topology_direction_length(event.kind),
+                color,
+                width: 3,
+            });
+        }
         annotations.push(GalleryAnnotation::Cross {
             x: event.x,
             y: event.y,
@@ -5685,6 +5821,113 @@ fn topology_candidate_annotations(
         });
     }
     annotations
+}
+
+fn topology_direction_length(kind: RidgeTopologyKind) -> f64 {
+    match kind {
+        RidgeTopologyKind::Ending => 10.0,
+        RidgeTopologyKind::Bifurcation => 12.0,
+        RidgeTopologyKind::Gap => 8.0,
+    }
+}
+
+fn soft_topology_direction_length(kind: SoftTopologyKind) -> f64 {
+    match kind {
+        SoftTopologyKind::Continuation => 10.0,
+        SoftTopologyKind::Junction | SoftTopologyKind::BranchAnomaly => 12.0,
+    }
+}
+
+fn topology_orientation_field_annotations(
+    width: usize,
+    height: usize,
+    orientations: &[f64],
+    coherence: &[f64],
+) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    let step = 8;
+    let half_length = 4.0;
+    for y in (step / 2..height).step_by(step) {
+        for x in (step / 2..width).step_by(step) {
+            let index = y * width + x;
+            if index >= orientations.len() || index >= coherence.len() || coherence[index] < 0.10 {
+                continue;
+            }
+            let angle = orientations[index];
+            annotations.push(GalleryAnnotation::Line {
+                x0: x as f64 - angle.cos() * half_length,
+                y0: y as f64 - angle.sin() * half_length,
+                x1: x as f64 + angle.cos() * half_length,
+                y1: y as f64 + angle.sin() * half_length,
+                color: [34, 211, 238],
+                width: 2,
+            });
+        }
+    }
+    annotations
+}
+
+fn topology_anchor_descriptor_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
+    let descriptors = topology_anchor_descriptors(std::slice::from_ref(frame));
+    let mut annotations = Vec::new();
+    for descriptor in &descriptors {
+        let anchor_color = match descriptor.kind {
+            TopologyAnchorKind::Ending => [34, 211, 238],
+            TopologyAnchorKind::Bifurcation => [244, 63, 94],
+        };
+        annotations.push(GalleryAnnotation::Cross {
+            x: descriptor.x,
+            y: descriptor.y,
+            color: anchor_color,
+            radius: 2.5,
+            width: 3,
+        });
+        for direction in &descriptor.branch_directions {
+            annotations.push(GalleryAnnotation::Arrow {
+                x0: descriptor.x,
+                y0: descriptor.y,
+                x1: descriptor.x + direction.cos() * 12.0,
+                y1: descriptor.y + direction.sin() * 12.0,
+                color: anchor_color,
+                width: 3,
+            });
+        }
+        for cell in &descriptor.cells {
+            if !cell.valid {
+                continue;
+            }
+            let (sample_x, sample_y) = topology_anchor_sample_position(descriptor, cell);
+            annotations.push(GalleryAnnotation::Cross {
+                x: sample_x,
+                y: sample_y,
+                color: [74, 222, 128],
+                radius: 0.8,
+                width: 1,
+            });
+            let angle = descriptor.reference_direction + cell.relative_orientation;
+            annotations.push(GalleryAnnotation::Line {
+                x0: sample_x - angle.cos() * 3.0,
+                y0: sample_y - angle.sin() * 3.0,
+                x1: sample_x + angle.cos() * 3.0,
+                y1: sample_y + angle.sin() * 3.0,
+                color: [74, 222, 128],
+                width: 2,
+            });
+        }
+    }
+    annotations
+}
+
+fn topology_anchor_sample_position(
+    descriptor: &TopologyAnchorDescriptor,
+    cell: &RidgeFlowCell,
+) -> (f64, f64) {
+    let cos = descriptor.reference_direction.cos();
+    let sin = descriptor.reference_direction.sin();
+    (
+        descriptor.x + cell.dx * cos - cell.dy * sin,
+        descriptor.y + cell.dx * sin + cell.dy * cos,
+    )
 }
 
 fn draw_mask_overlay_color(image: &GrayImage, mask: &GrayImage, color: [u8; 3]) -> Vec<u8> {

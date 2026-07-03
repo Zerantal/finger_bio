@@ -146,15 +146,23 @@ ordinary neighbouring ridge texture rather than a repeatable topological event.
 ## Junction candidate diagnostics
 
 The “Junction candidates” tile overlays candidate junction detections and the
-hard topology events that were actually accepted. This tile is for debugging the
-candidate-to-accepted filtering step.
+hard topology events that were actually accepted. It also overlays sustained
+branch directions for rejected junction-like candidates. This tile is for
+debugging the candidate-to-accepted filtering step.
 
 ### candidate
 
 A proposed hard-topology junction candidate before final acceptance.
 
-This is drawn in orange, with optional short orange arrows showing candidate
+This is drawn in orange, with orange arrows showing candidate
 directions. It may or may not become an accepted topology event.
+
+### rejected sustained arms
+
+A rejected hard-topology junction candidate, drawn at its branch anchor with
+orange sustained-arm arrows. These arms show the directions that were traced
+far enough to be measured, even though the candidate failed one of the hard
+acceptance gates.
 
 ### accepted bifurcation
 
@@ -162,7 +170,8 @@ A hard bifurcation that survived filtering and is present in
 `topology-events.csv`.
 
 In the “Junction candidates” tile this is drawn in red/pink so candidate
-detections can be compared against the final accepted bifurcation set.
+detections can be compared against the final accepted bifurcation set. Red/pink
+arrows show the accepted bifurcation arm directions.
 
 ### accepted ending
 
@@ -170,7 +179,27 @@ A hard selected-line ending that survived filtering and is present in
 `topology-events.csv`.
 
 In the “Junction candidates” tile this is drawn in cyan so candidate detections
-can be compared against the final accepted ending set.
+can be compared against the final accepted ending set. Cyan arrows show the
+accepted ending direction.
+
+## Orientation field diagnostics
+
+The “Topology orientation field” tile overlays the local ridge/valley axis on
+the Gabor topology image. These marks are line segments rather than arrows
+because ridge orientation is axial: `theta` and `theta + pi` represent the same
+course.
+
+## Topology anchor descriptor diagnostics
+
+The “Topology anchor descriptors” tile visualizes the topology-anchored
+ridge-flow descriptors used by the Stage A/B anchor support diagnostics.
+
+Accepted hard bifurcations and ordinary hard endings become descriptor anchors.
+The tile draws the anchor and its branch/reference directions, then draws the
+frame-covering anchor-relative sampling grid. Green cell marks show valid hard
+ridge samples, and the small green line segment at each valid cell shows the
+sampled ridge axis. Off-ridge, valley, out-of-frame, and weak-coherence cells do
+not contribute to descriptor comparison and are not drawn in this tile.
 
 ## Trace junction candidate diagnostics
 

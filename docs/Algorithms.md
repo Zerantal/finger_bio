@@ -24,12 +24,12 @@ flowchart TD
     D --> E["Binary + spectral descriptors<br/>local orientation-aware patches"]
     E --> E1["gallery: Descriptor keypoints<br/>gallery: Descriptor bits<br/>gallery: Spectral descriptors"]
     B --> F["Hard / relaxed / uncertain ridge evidence<br/>thresholded Gabor ridge bands"]
-    F --> F1["gallery: Topology binary<br/>gallery: Topology uncertainty<br/>gallery: Topology evidence"]
+    F --> F1["gallery: Topology binary<br/>gallery: Topology uncertainty<br/>gallery: Topology evidence<br/>gallery: Topology orientation field"]
     F --> G["Hard topology skeleton<br/>skeletonize continuous hard ridge bands<br/>prune short terminal branches"]
     G --> G1["gallery: Skeleton overlay"]
     G --> H["Hard topology events<br/>endings, bifurcations, gaps"]
     H --> H1["output: topology-events.csv<br/>output: topology-endpoints.csv<br/>output: topology-junctions.csv<br/>output: topology-rejections.csv"]
-    H --> H2["gallery: Hard topology events<br/>gallery: Topology endpoints<br/>gallery: Junction candidates"]
+    H --> H2["gallery: Hard topology events<br/>gallery: Topology endpoints<br/>gallery: Junction candidates<br/>gallery: Topology anchor descriptors"]
     D --> I["Trace-mask diagnostic<br/>older ridge-centre candidate path"]
     I --> I1["output: topology-trace-junctions.csv<br/>gallery: Trace mask overlay<br/>gallery: Trace junction candidates"]
     F --> J["Soft topology overlay<br/>continuations, uncertain junctions, branch anomalies"]
@@ -276,7 +276,7 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `topology-junctions.csv` | hard topology extraction | Junction candidates and accepted hard topology context. |
 | `topology-rejections.csv` | hard topology extraction | Rejected local bifurcation-like skeleton junctions. `confidence` is branch topology support from sustained traced arms; `foreground_confidence` and `boundary_distance` report the stricter foreground/contact mask separately. |
 | `topology-trace-junctions.csv` | trace diagnostic | Junction candidates from the older ridge-centre trace mask. |
-| `topology-anchor-descriptors.csv` | topology-anchored ridge-flow audit | 5x5 anchor-relative ridge orientation descriptors extracted around accepted hard bifurcations and ordinary hard endings. |
+| `topology-anchor-descriptors.csv` | topology-anchored ridge-flow audit | Frame-covering anchor-relative ridge orientation descriptors extracted around accepted hard bifurcations and ordinary hard endings. Only hard-ridge samples contribute. |
 | `topology-pairwise.csv` | pairwise topology audit | Hard topology and endpoint support under accepted and rejected edge transforms. Ordinary endpoint matches contribute to aggregate topology support; border/uncertain endpoint matches are reported separately. |
 | `topology-anchor-pairwise.csv` | topology-anchored ridge-flow audit | Per edge transform, reports compatible topology-anchor descriptor matches and mean descriptor distance. Stage B can promote a descriptor-only edge only when descriptor geometry is sane and at least two anchor-flow descriptors agree, including one bifurcation anchor. |
 | `hypothesis-pairwise.csv` | RANSAC hypothesis audit | Ranked descriptor transforms with hard, endpoint, and soft topology support metrics. |
@@ -315,6 +315,8 @@ Hard topology events
 Topology binary
 Topology uncertainty
 Topology evidence
+Topology orientation field
+Topology anchor descriptors
 Skeleton overlay
 Topology endpoints
 Soft topology

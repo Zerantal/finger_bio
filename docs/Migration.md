@@ -176,8 +176,9 @@ existing Python diagnostic workflow into the Rust CLI:
   shown in descriptor galleries, but are excluded from the current soft-support
   match score until repeatability can be established across enrollment frames.
   Topology-anchored ridge-flow descriptors are exported for accepted hard
-  bifurcations and ordinary hard endings. These descriptors sample a small
-  anchor-relative orientation/coherence grid and are reported in
+  bifurcations and ordinary hard endings. These descriptors sample a
+  frame-covering anchor-relative grid but only hard-ridge, coherent cells
+  contribute to comparison; valley/off-ridge cells are ignored. They are reported in
   `topology-anchor-descriptors.csv`, `topology-anchor-pairwise.csv`, and
   `hypothesis-anchor-descriptor-matches.csv`. In descriptor-only frame
   stitching they can now promote an otherwise unaccepted edge only when the
