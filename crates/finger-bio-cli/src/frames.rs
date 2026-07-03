@@ -50,6 +50,15 @@ const TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 1.5;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
 const TOPOLOGY_ANCHOR_DESCRIPTOR_SPACING: f64 = 8.0;
 const TOPOLOGY_ANCHOR_DESCRIPTOR_RADIUS: f64 = 96.0;
+const TOPOLOGY_ANCHOR_COMBINED_SUPPORT_WEIGHT: f64 = 3.0;
+const COMBINED_TOPOLOGY_PROMOTE_MIN_COMBINED_SUPPORT: f64 = 4.0;
+const COMBINED_TOPOLOGY_PROMOTE_MIN_ANCHOR_SUPPORT: f64 = 0.15;
+const COMBINED_TOPOLOGY_PROMOTE_MIN_HARD_SUPPORT: usize = 2;
+const COMBINED_TOPOLOGY_PROMOTE_MAX_HAMMING: f64 = 40.0;
+const COMBINED_TOPOLOGY_PROMOTE_MAX_RESIDUAL: f64 = 8.0;
+const COMBINED_TOPOLOGY_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 12.0;
+const COMBINED_TOPOLOGY_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 4.0;
+const COMBINED_TOPOLOGY_PROMOTE_MIN_INLIERS: usize = 2;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum FrameDescriptorChoice {
@@ -119,6 +128,10 @@ pub struct FrameStitchArgs {
     /// Legacy mode: allow enhanced frame pixels to validate descriptor matches.
     #[arg(long)]
     image_assisted: bool,
+    /// Experimental: allow combined hard-topology plus anchored ridge-flow
+    /// support to promote otherwise rejected descriptor-only edges.
+    #[arg(long)]
+    enable_combined_topology_promotion: bool,
     /// Path to TOML configuration file with measurement and acceptance parameters.
     #[arg(long)]
     params: Option<PathBuf>,
@@ -292,6 +305,28 @@ struct AnchorDescriptorMatch {
     score: f64,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+struct TopologyHypothesisStats {
+    topology_support: usize,
+    topology_weighted_support: usize,
+    topology_combined_weighted_support: f64,
+    ending_support: usize,
+    bifurcation_support: usize,
+    gap_support: usize,
+    ordinary_endpoint_support: usize,
+    border_endpoint_matches: usize,
+    uncertain_endpoint_matches: usize,
+    mean_topology_error: f64,
+    mean_endpoint_position_error: f64,
+    mean_endpoint_direction_error_degrees: f64,
+    anchor_descriptor_matches: usize,
+    anchor_descriptor_weighted_support: f64,
+    mean_anchor_descriptor_position_error: f64,
+    mean_anchor_descriptor_direction_error_degrees: f64,
+    mean_anchor_descriptor_distance_degrees: f64,
+}
+
 #[derive(Clone, Copy)]
 struct Match {
     score: f64,
@@ -414,6 +449,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         &output_dir,
         &params,
         arguments.image_assisted,
+        arguments.enable_combined_topology_promotion,
         topology_polarity,
     )?;
     println!(
@@ -1784,6 +1820,7 @@ fn write_frame_stitch(
     output_dir: &Path,
     params: &StitchParams,
     image_assisted: bool,
+    enable_combined_topology_promotion: bool,
     topology_polarity: TopologyPolarity,
 ) -> AppResult<()> {
     let patch_dir = output_dir.join("patches");
@@ -1841,6 +1878,9 @@ fn write_frame_stitch(
     let acceptance_config = params.to_acceptance_config();
     apply_edge_acceptance(frames.len(), &mut edges, acceptance_config);
     apply_topology_anchor_corroboration(frames, &mut edges);
+    if enable_combined_topology_promotion {
+        apply_combined_topology_promotion(frames, &mut edges);
+    }
     write_frame_acceptance_diagnostics(
         output_dir,
         frames,
@@ -1895,7 +1935,15 @@ fn write_frame_stitch(
     write_frame_topology_anchor_descriptor_csv(output_dir, frames)?;
     write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;
+    write_frame_topology_comparison_report(output_dir, frames, &edges)?;
     write_frame_hypothesis_csv(
+        output_dir,
+        frames,
+        &edges,
+        measurement.matching,
+        measurement,
+    )?;
+    write_frame_topology_hypothesis_summary_csv(
         output_dir,
         frames,
         &edges,
@@ -2624,6 +2672,38 @@ fn apply_topology_anchor_corroboration(frames: &[FrameInput], edges: &mut [Mosai
     }
 }
 
+fn apply_combined_topology_promotion(frames: &[FrameInput], edges: &mut [MosaicEdge]) {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
+    for edge in edges {
+        if edge.accepted || !combined_topology_promotion_descriptor_gate(edge) {
+            continue;
+        }
+        let stats =
+            topology_hypothesis_stats(frames, &anchors_by_frame, edge.a, edge.b, edge.transform_ab);
+        if combined_topology_support_promotes(&stats) {
+            edge.accepted = true;
+            edge.topology_anchor_confirmed = true;
+            edge.promotion_support = stats.anchor_descriptor_matches;
+        }
+    }
+}
+
+fn combined_topology_promotion_descriptor_gate(edge: &MosaicEdge) -> bool {
+    edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
+        && edge.inliers >= COMBINED_TOPOLOGY_PROMOTE_MIN_INLIERS
+        && edge.average_hamming <= COMBINED_TOPOLOGY_PROMOTE_MAX_HAMMING
+        && edge.residual_rms <= COMBINED_TOPOLOGY_PROMOTE_MAX_RESIDUAL
+        && edge.orientation_rms_degrees <= COMBINED_TOPOLOGY_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
+        && edge.pair_distance_rms <= COMBINED_TOPOLOGY_PROMOTE_MAX_PAIR_DISTANCE_RMS
+}
+
+fn combined_topology_support_promotes(stats: &TopologyHypothesisStats) -> bool {
+    stats.topology_combined_weighted_support >= COMBINED_TOPOLOGY_PROMOTE_MIN_COMBINED_SUPPORT
+        && stats.anchor_descriptor_weighted_support >= COMBINED_TOPOLOGY_PROMOTE_MIN_ANCHOR_SUPPORT
+        && stats.topology_weighted_support >= COMBINED_TOPOLOGY_PROMOTE_MIN_HARD_SUPPORT
+}
+
 fn topology_anchor_corroboration_candidate(edge: &MosaicEdge) -> bool {
     edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
         && !edge.accepted
@@ -2706,7 +2786,7 @@ fn write_frame_topology_pairwise_csv(
     let anchor_descriptors = topology_anchor_descriptors(frames);
     let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
     let mut csv = String::from(
-        "a,b,edge_accepted,topology_anchor_confirmed,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
+        "a,b,edge_accepted,topology_anchor_confirmed,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
     );
     for edge in edges {
         let (ending, bifurcation, gap, mean_error) = topology_transform_support(
@@ -2730,14 +2810,19 @@ fn write_frame_topology_pairwise_csv(
             45.0_f64.to_radians(),
             35.0_f64.to_radians(),
         );
+        let topology_weighted =
+            topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support);
+        let combined_weighted =
+            topology_combined_weighted_support(topology_weighted, anchor_support.weighted_support);
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2}\n",
+            "{},{},{},{},{},{},{:.4},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2}\n",
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted),
             yes_no(edge.topology_anchor_confirmed),
             ending + bifurcation + gap + endpoint_support.ordinary_support,
-            topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support),
+            topology_weighted,
+            combined_weighted,
             ending,
             bifurcation,
             gap,
@@ -2758,6 +2843,147 @@ fn write_frame_topology_pairwise_csv(
     Ok(())
 }
 
+fn write_frame_topology_comparison_report(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    edges: &[MosaicEdge],
+) -> AppResult<()> {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
+    let mut scored = edges
+        .iter()
+        .map(|edge| {
+            let stats = topology_hypothesis_stats(
+                frames,
+                &anchors_by_frame,
+                edge.a,
+                edge.b,
+                edge.transform_ab,
+            );
+            (edge, stats)
+        })
+        .collect::<Vec<_>>();
+    scored.sort_by(|left, right| {
+        right
+            .1
+            .topology_combined_weighted_support
+            .total_cmp(&left.1.topology_combined_weighted_support)
+    });
+
+    let mut csv = String::from(
+        "category,a,b,accepted,base_accepted,topology_anchor_confirmed,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,angle_deg,tx,ty,topology_weighted_support,topology_combined_weighted_support,anchor_descriptor_matches,anchor_descriptor_weighted_support\n",
+    );
+    for (edge, stats) in &scored {
+        let category = topology_comparison_category(edge, stats);
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{:.4},{},{:.4}\n",
+            category,
+            frame_name(edge.a),
+            frame_name(edge.b),
+            yes_no(edge.accepted),
+            yes_no(edge.base_accepted),
+            yes_no(edge.topology_anchor_confirmed),
+            edge.inliers,
+            edge.average_hamming,
+            edge.residual_rms,
+            edge.orientation_rms_degrees,
+            edge.pair_distance_rms,
+            edge.transform_ab.angle.to_degrees(),
+            edge.transform_ab.tx,
+            edge.transform_ab.ty,
+            stats.topology_weighted_support,
+            stats.topology_combined_weighted_support,
+            stats.anchor_descriptor_matches,
+            stats.anchor_descriptor_weighted_support,
+        ));
+    }
+    fs::write(output_dir.join("topology-comparison.csv"), csv)?;
+
+    let mut markdown = String::from(
+        "# Topology comparison\n\nThis report ranks descriptor pair transforms by the diagnostic combined topology score.\n\n",
+    );
+    markdown.push_str("## Top rejected edges by combined topology score\n\n");
+    append_topology_comparison_table(
+        &mut markdown,
+        scored
+            .iter()
+            .filter(|(edge, stats)| {
+                !edge.accepted && stats.topology_combined_weighted_support > 0.0
+            })
+            .take(15),
+    );
+    markdown.push_str("\n## Accepted edges with zero combined topology support\n\n");
+    append_topology_comparison_table(
+        &mut markdown,
+        scored
+            .iter()
+            .filter(|(edge, stats)| {
+                edge.accepted && stats.topology_combined_weighted_support <= 0.0
+            })
+            .take(15),
+    );
+    markdown.push_str("\n## Topology-promoted accepted edges\n\n");
+    append_topology_comparison_table(
+        &mut markdown,
+        scored
+            .iter()
+            .filter(|(edge, _)| {
+                edge.accepted && edge.topology_anchor_confirmed && !edge.base_accepted
+            })
+            .take(15),
+    );
+    fs::write(output_dir.join("topology-comparison.md"), markdown)?;
+    Ok(())
+}
+
+fn topology_comparison_category(
+    edge: &MosaicEdge,
+    stats: &TopologyHypothesisStats,
+) -> &'static str {
+    if edge.accepted && edge.topology_anchor_confirmed && !edge.base_accepted {
+        "topology_promoted_accepted"
+    } else if edge.accepted && stats.topology_combined_weighted_support <= 0.0 {
+        "accepted_without_topology"
+    } else if !edge.accepted && stats.topology_combined_weighted_support > 0.0 {
+        "rejected_with_topology"
+    } else if edge.accepted {
+        "accepted_with_topology"
+    } else {
+        "rejected_without_topology"
+    }
+}
+
+fn append_topology_comparison_table<'a>(
+    markdown: &mut String,
+    rows: impl Iterator<Item = &'a (&'a MosaicEdge, TopologyHypothesisStats)>,
+) {
+    markdown.push_str("| pair | accepted | base | topology promoted | inliers | combined | hard | anchor | angle | tx | ty |\n");
+    markdown
+        .push_str("| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    let mut count = 0;
+    for (edge, stats) in rows {
+        count += 1;
+        markdown.push_str(&format!(
+            "| {}↔{} | {} | {} | {} | {} | {:.4} | {} | {:.4} | {:.2} | {:.2} | {:.2} |\n",
+            frame_name(edge.a),
+            frame_name(edge.b),
+            yes_no(edge.accepted),
+            yes_no(edge.base_accepted),
+            yes_no(edge.topology_anchor_confirmed),
+            edge.inliers,
+            stats.topology_combined_weighted_support,
+            stats.topology_weighted_support,
+            stats.anchor_descriptor_weighted_support,
+            edge.transform_ab.angle.to_degrees(),
+            edge.transform_ab.tx,
+            edge.transform_ab.ty,
+        ));
+    }
+    if count == 0 {
+        markdown.push_str("| _none_ |  |  |  |  |  |  |  |  |  |  |\n");
+    }
+}
+
 fn write_frame_hypothesis_csv(
     output_dir: &Path,
     frames: &[FrameInput],
@@ -2775,7 +3001,7 @@ fn write_frame_hypothesis_csv(
             .then_with(|| right.score.total_cmp(&left.score))
     });
     let mut hypotheses_csv = String::from(
-        "a,b,edge_accepted,topology_anchor_confirmed,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
+        "a,b,edge_accepted,topology_anchor_confirmed,hypothesis_rank,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality,angle_deg,tx,ty,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg,soft_anchor_support,soft_geometry_support,soft_continuation_support,soft_junction_support,soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg\n",
     );
     let mut inliers_csv = String::from(
         "a,b,hypothesis_rank,match_index,feature_a,feature_b,descriptor_distance,ax,ay,bx,by,predicted_bx,predicted_by,residual\n",
@@ -2826,8 +3052,18 @@ fn write_frame_hypothesis_csv(
                 45.0_f64.to_radians(),
                 35.0_f64.to_radians(),
             );
+            let topology_weighted = topology_weighted_support(
+                ending,
+                bifurcation,
+                gap,
+                endpoint_support.ordinary_support,
+            );
+            let combined_weighted = topology_combined_weighted_support(
+                topology_weighted,
+                anchor_support.weighted_support,
+            );
             hypotheses_csv.push_str(&format!(
-                "{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
+                "{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.4},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2},{},{},{},{},{:.4},{:.2},{:.2}\n",
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted),
@@ -2847,7 +3083,8 @@ fn write_frame_hypothesis_csv(
                 hypothesis.transform.tx,
                 hypothesis.transform.ty,
                 ending + bifurcation + gap + endpoint_support.ordinary_support,
-                topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support),
+                topology_weighted,
+                combined_weighted,
                 ending,
                 bifurcation,
                 gap,
@@ -2950,6 +3187,139 @@ fn write_frame_hypothesis_csv(
     Ok(())
 }
 
+fn write_frame_topology_hypothesis_summary_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    edges: &[MosaicEdge],
+    matching: MatchConfig,
+    measurement: EdgeMeasurementConfig,
+) -> AppResult<()> {
+    let anchor_descriptors = topology_anchor_descriptors(frames);
+    let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
+    let mut ordered: Vec<_> = edges.iter().collect();
+    ordered.sort_by(|left, right| {
+        right
+            .accepted
+            .cmp(&left.accepted)
+            .then_with(|| right.score.total_cmp(&left.score))
+    });
+    let mut csv = String::from(
+        "a,b,edge_accepted,topology_anchor_confirmed,accepted_rank,accepted_combined_score,accepted_hard_weighted,accepted_anchor_matches,accepted_anchor_weighted,accepted_angle_deg,accepted_tx,accepted_ty,best_combined_rank,best_combined_score,combined_score_delta,best_combined_inliers,best_combined_avg_hamming,best_combined_residual_rms,best_combined_orientation_rms_deg,best_combined_pair_distance_rms,best_combined_angle_deg,best_combined_tx,best_combined_ty,best_combined_hard_weighted,best_combined_anchor_matches,best_combined_anchor_weighted,best_combined_topology_support,best_combined_ending_support,best_combined_bifurcation_support,best_combined_gap_support,best_combined_ordinary_endpoint_support\n",
+    );
+    for edge in ordered {
+        let tentative =
+            match_features(&frames[edge.a].features, &frames[edge.b].features, matching);
+        let ransac = ransac_similarity(
+            &frames[edge.a].features,
+            &frames[edge.b].features,
+            &tentative,
+            measurement.ransac_error,
+        );
+        let accepted_stats =
+            topology_hypothesis_stats(frames, &anchors_by_frame, edge.a, edge.b, edge.transform_ab);
+        let accepted_rank = ransac
+            .hypotheses
+            .iter()
+            .enumerate()
+            .min_by(|(_, left), (_, right)| {
+                transform_similarity_error(edge.transform_ab, left.transform).total_cmp(
+                    &transform_similarity_error(edge.transform_ab, right.transform),
+                )
+            })
+            .map_or(0, |(rank, _)| rank + 1);
+        let best = ransac
+            .hypotheses
+            .iter()
+            .enumerate()
+            .map(|(rank, hypothesis)| {
+                let stats = topology_hypothesis_stats(
+                    frames,
+                    &anchors_by_frame,
+                    edge.a,
+                    edge.b,
+                    hypothesis.transform,
+                );
+                (rank + 1, hypothesis, stats)
+            })
+            .max_by(|left, right| {
+                left.2
+                    .topology_combined_weighted_support
+                    .total_cmp(&right.2.topology_combined_weighted_support)
+                    .then_with(|| left.1.inliers.len().cmp(&right.1.inliers.len()))
+                    .then_with(|| left.1.quality.total_cmp(&right.1.quality))
+            });
+        if let Some((best_rank, best_hypothesis, best_stats)) = best {
+            let best_avg_hamming = average_hamming_distance(
+                &frames[edge.a].features,
+                &frames[edge.b].features,
+                &best_hypothesis.inliers,
+            );
+            csv.push_str(&format!(
+                "{},{},{},{},{},{:.4},{},{},{:.4},{:.2},{:.2},{:.2},{},{:.4},{:.4},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.4},{},{},{},{},{}\n",
+                frame_name(edge.a),
+                frame_name(edge.b),
+                yes_no(edge.accepted),
+                yes_no(edge.topology_anchor_confirmed),
+                accepted_rank,
+                accepted_stats.topology_combined_weighted_support,
+                accepted_stats.topology_weighted_support,
+                accepted_stats.anchor_descriptor_matches,
+                accepted_stats.anchor_descriptor_weighted_support,
+                edge.transform_ab.angle.to_degrees(),
+                edge.transform_ab.tx,
+                edge.transform_ab.ty,
+                best_rank,
+                best_stats.topology_combined_weighted_support,
+                best_stats.topology_combined_weighted_support
+                    - accepted_stats.topology_combined_weighted_support,
+                best_hypothesis.inliers.len(),
+                best_avg_hamming,
+                best_hypothesis.residual_rms,
+                best_hypothesis.orientation_rms_degrees,
+                best_hypothesis.pair_distance_rms,
+                best_hypothesis.transform.angle.to_degrees(),
+                best_hypothesis.transform.tx,
+                best_hypothesis.transform.ty,
+                best_stats.topology_weighted_support,
+                best_stats.anchor_descriptor_matches,
+                best_stats.anchor_descriptor_weighted_support,
+                best_stats.topology_support,
+                best_stats.ending_support,
+                best_stats.bifurcation_support,
+                best_stats.gap_support,
+                best_stats.ordinary_endpoint_support,
+            ));
+        } else {
+            csv.push_str(&format!(
+                "{},{},{},{},{},{:.4},{},{},{:.4},{:.2},{:.2},{:.2},0,0.0000,{:.4},0,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0,0,0.0000,0,0,0,0,0\n",
+                frame_name(edge.a),
+                frame_name(edge.b),
+                yes_no(edge.accepted),
+                yes_no(edge.topology_anchor_confirmed),
+                accepted_rank,
+                accepted_stats.topology_combined_weighted_support,
+                accepted_stats.topology_weighted_support,
+                accepted_stats.anchor_descriptor_matches,
+                accepted_stats.anchor_descriptor_weighted_support,
+                edge.transform_ab.angle.to_degrees(),
+                edge.transform_ab.tx,
+                edge.transform_ab.ty,
+                -accepted_stats.topology_combined_weighted_support,
+            ));
+        }
+    }
+    fs::write(output_dir.join("topology-hypothesis-summary.csv"), csv)?;
+    Ok(())
+}
+
+fn transform_similarity_error(first: SimilarityTransform, second: SimilarityTransform) -> f64 {
+    let angle_error = axial_angle_delta(first.angle, second.angle)
+        .to_degrees()
+        .abs();
+    let translation_error = (first.tx - second.tx).hypot(first.ty - second.ty);
+    angle_error + translation_error
+}
+
 fn topology_transform_support(
     first: &[RidgeTopologyEvent],
     second: &[RidgeTopologyEvent],
@@ -3028,6 +3398,70 @@ fn topology_weighted_support(
     ordinary_endpoint: usize,
 ) -> usize {
     ending + ordinary_endpoint + bifurcation * 3 + gap * 2
+}
+
+fn topology_combined_weighted_support(
+    topology_weighted_support: usize,
+    anchor_descriptor_weighted_support: f64,
+) -> f64 {
+    topology_weighted_support as f64
+        + anchor_descriptor_weighted_support * TOPOLOGY_ANCHOR_COMBINED_SUPPORT_WEIGHT
+}
+
+fn topology_hypothesis_stats(
+    frames: &[FrameInput],
+    anchors_by_frame: &[Vec<TopologyAnchorDescriptor>],
+    first: usize,
+    second: usize,
+    transform: SimilarityTransform,
+) -> TopologyHypothesisStats {
+    let (ending, bifurcation, gap, mean_topology_error) = topology_transform_support(
+        &frames[first].topology,
+        &frames[second].topology,
+        transform,
+        5.0,
+    );
+    let endpoint_support = endpoint_topology_transform_support(
+        &frames[first].topology_endpoints,
+        &frames[second].topology_endpoints,
+        transform,
+        5.0,
+        35.0_f64.to_radians(),
+    );
+    let anchor_support = topology_anchor_transform_support(
+        &anchors_by_frame[first],
+        &anchors_by_frame[second],
+        transform,
+        6.0,
+        45.0_f64.to_radians(),
+        35.0_f64.to_radians(),
+    );
+    let topology_support = ending + bifurcation + gap + endpoint_support.ordinary_support;
+    let topology_weighted_support =
+        topology_weighted_support(ending, bifurcation, gap, endpoint_support.ordinary_support);
+    let topology_combined_weighted_support = topology_combined_weighted_support(
+        topology_weighted_support,
+        anchor_support.weighted_support,
+    );
+    TopologyHypothesisStats {
+        topology_support,
+        topology_weighted_support,
+        topology_combined_weighted_support,
+        ending_support: ending,
+        bifurcation_support: bifurcation,
+        gap_support: gap,
+        ordinary_endpoint_support: endpoint_support.ordinary_support,
+        border_endpoint_matches: endpoint_support.border_matches,
+        uncertain_endpoint_matches: endpoint_support.uncertain_matches,
+        mean_topology_error,
+        mean_endpoint_position_error: endpoint_support.mean_position_error,
+        mean_endpoint_direction_error_degrees: endpoint_support.mean_direction_error_degrees,
+        anchor_descriptor_matches: anchor_support.matches.len(),
+        anchor_descriptor_weighted_support: anchor_support.weighted_support,
+        mean_anchor_descriptor_position_error: anchor_support.mean_position_error,
+        mean_anchor_descriptor_direction_error_degrees: anchor_support.mean_direction_error_degrees,
+        mean_anchor_descriptor_distance_degrees: anchor_support.mean_descriptor_distance_degrees,
+    }
 }
 
 fn topology_anchor_descriptors(frames: &[FrameInput]) -> Vec<TopologyAnchorDescriptor> {
@@ -3717,7 +4151,7 @@ fn write_frame_report(
         .sum::<f64>()
         / frames.len().max(1) as f64;
     let mut report = format!(
-        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\nmosaic_render_scale: {}x\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-layers.tiff\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nMosaic images are rendered on an upscaled diagnostic canvas with bilinear sampling for frame intensities and nearest-neighbour sampling for foreground masks. This improves visual quality only; descriptor matching and edge acceptance use the original frame geometry. `mosaic-layers.tiff` stores each placed raw-frame mosaic layer as a transparent RGBA TIFF page for inspection in image editors such as GIMP.\n\nTopology-anchor confirmation can promote a descriptor-only edge only when descriptor geometry is already sane and at least two hard-topology anchored ridge-flow descriptors agree, including one bifurcation anchor. Source pixels are not used for pair acceptance.\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
+        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\nmosaic_render_scale: {}x\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-layers.tiff\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nMosaic images are rendered on an upscaled diagnostic canvas with bilinear sampling for frame intensities and nearest-neighbour sampling for foreground masks. This improves visual quality only; descriptor matching and edge acceptance use the original frame geometry. `mosaic-layers.tiff` stores each placed raw-frame mosaic layer as a transparent RGBA TIFF page for inspection in image editors such as GIMP.\n\nTopology confirmation can promote a descriptor-only edge only when descriptor geometry is already sane and hard topology / hard-topology anchored ridge-flow descriptors agree. The stricter default path requires at least two anchored ridge-flow descriptor matches including one bifurcation; `--enable-combined-topology-promotion` enables an experimental combined hard-topology plus anchor-flow score gate. Source pixels are not used for pair acceptance.\n\nNo ground-truth patch positions are known for real captured frames, so this report omits placement error metrics.\n",
         if edges
             .first()
             .is_some_and(|edge| edge.evidence_kind == EdgeEvidenceKind::ImageAssisted)
@@ -3756,11 +4190,11 @@ fn write_frame_report(
     );
     report = report.replace(
         "- hypothesis-inliers.csv\n",
-        "- hypothesis-inliers.csv\n- hypothesis-soft-matches.csv\n- hypothesis-endpoint-matches.csv\n- hypothesis-anchor-descriptor-matches.csv\n",
+        "- hypothesis-inliers.csv\n- topology-hypothesis-summary.csv\n- hypothesis-soft-matches.csv\n- hypothesis-endpoint-matches.csv\n- hypothesis-anchor-descriptor-matches.csv\n",
     );
     report = report.replace(
         "- topology-trace-junctions.csv\n",
-        "- topology-trace-junctions.csv\n- topology-anchor-descriptors.csv\n- topology-anchor-pairwise.csv\n",
+        "- topology-trace-junctions.csv\n- topology-anchor-descriptors.csv\n- topology-anchor-pairwise.csv\n- topology-comparison.csv\n- topology-comparison.md\n",
     );
     report.push_str(&program_arguments_report());
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;

@@ -134,7 +134,7 @@ Important `hypothesis-pairwise.csv` fields include:
 a,b,edge_accepted,topology_anchor_confirmed,hypothesis_rank
 inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,quality
 angle_deg,tx,ty
-topology_support,topology_weighted_support
+topology_support,topology_weighted_support,topology_combined_weighted_support
 ending_support,bifurcation_support,gap_support
 ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches
 mean_topology_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg
@@ -145,6 +145,28 @@ soft_anchor_support,soft_geometry_support
 soft_continuation_support,soft_junction_support
 soft_weighted_support,mean_soft_position_error,mean_soft_direction_error_deg
 ```
+
+`topology_weighted_support` is the hard topology score only: endings and
+ordinary endpoints count as 1, gaps as 2, and bifurcations as 3.
+`topology_combined_weighted_support` adds calibrated hard-topology anchored
+ridge-flow descriptor support:
+
+```text
+topology_combined_weighted_support =
+    topology_weighted_support + 3.0 * anchor_descriptor_weighted_support
+```
+
+The combined score is diagnostic by default. When frame stitching is run with
+`--enable-combined-topology-promotion`, a rejected descriptor-only edge may be
+promoted if its descriptor transform is still plausible and the combined
+topology score is high enough. This experimental path is intended for evaluating
+whether anchored ridge-flow support can safely recover missed overlaps; the CSVs
+still report the hard topology and anchor-descriptor components separately.
+
+`topology-comparison.csv` / `topology-comparison.md` rank accepted and rejected
+edges by this combined score. `topology-hypothesis-summary.csv` compares the
+descriptor-selected transform with the RANSAC hypothesis that has the strongest
+combined topology score for the same pair.
 
 ## Edge acceptance
 
