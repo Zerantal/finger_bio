@@ -51,6 +51,15 @@ do not become strong topology events. Loops may remain in the skeleton for
 diagnostics, but the current descriptor set does not emit an explicit loop
 event.
 
+Accepted hard bifurcations are additionally gated by the foreground/contact
+mask. A bifurcation-like skeleton junction must sit inside a stable contact
+region, not merely on a locally plausible skeleton split. Candidates that have
+sustained branch geometry but fail this contact-interior check are exported as
+`near_boundary` rows in `topology-rejections.csv` instead of becoming hard
+topology anchors. This deliberately makes peripheral/rolled-finger bifurcations
+weaker evidence; soft topology and rejection diagnostics still preserve them for
+inspection.
+
 `frame-stitch` uses `bright-lines` topology by default. This inverts the Gabor
 image for topology extraction only, so the same dark-line skeleton logic can be
 used to trace the opposite Gabor polarity. Pass `--invert-topology-polarity` to
@@ -296,7 +305,7 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `topology-endpoints.csv` | hard topology extraction | Endpoint class and outward direction. |
 | `topology-soft.csv` | soft topology extraction | Continuations, soft junctions, and branch anomalies. |
 | `topology-junctions.csv` | hard topology extraction | Junction candidates and accepted hard topology context. |
-| `topology-rejections.csv` | hard topology extraction | Rejected local bifurcation-like skeleton junctions. `confidence` is branch topology support from sustained traced arms; `foreground_confidence` and `boundary_distance` report the stricter foreground/contact mask separately. |
+| `topology-rejections.csv` | hard topology extraction | Rejected local bifurcation-like skeleton junctions. `near_boundary` means the branch geometry looked plausible but failed the contact-interior gate. `confidence` is branch topology support from sustained traced arms; `foreground_confidence` and `boundary_distance` report the stricter foreground/contact mask separately. |
 | `topology-trace-junctions.csv` | trace diagnostic | Junction candidates from the older ridge-centre trace mask. |
 | `topology-anchor-descriptors.csv` | topology-anchored ridge-flow audit | Frame-covering anchor-relative ridge orientation descriptors extracted around accepted hard bifurcations and ordinary hard endings. Only hard-ridge samples contribute. |
 | `topology-pairwise.csv` | pairwise topology audit | Hard topology and endpoint support under accepted and rejected edge transforms. Ordinary endpoint matches contribute to aggregate topology support; border/uncertain endpoint matches are reported separately. |

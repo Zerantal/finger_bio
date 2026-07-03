@@ -441,6 +441,7 @@ pub fn extract_features(
     let topology = extract_ridge_topology_with_orientation(
         topology_gabor,
         topology_confidence.values(),
+        eligibility_confidence.values(),
         topology_orientation.orientations(),
         topology_orientation.coherence(),
     );
@@ -985,6 +986,7 @@ fn extract_ridge_topology(gabor: &GrayImage, ridge_confidence: &[f64]) -> Topolo
     extract_ridge_topology_with_orientation(
         gabor,
         ridge_confidence,
+        ridge_confidence,
         orientation.orientations(),
         orientation.coherence(),
     )
@@ -993,6 +995,7 @@ fn extract_ridge_topology(gabor: &GrayImage, ridge_confidence: &[f64]) -> Topolo
 fn extract_ridge_topology_with_orientation(
     gabor: &GrayImage,
     ridge_confidence: &[f64],
+    contact_confidence: &[f64],
     ridge_orientation: &[f64],
     ridge_coherence: &[f64],
 ) -> TopologyExtraction {
@@ -1018,8 +1021,14 @@ fn extract_ridge_topology_with_orientation(
     let mut skeleton = skeletonize_binary(&evidence.hard_ridge, width, height);
     remove_small_skeleton_components(&mut skeleton, width, height, 4);
     prune_short_terminal_skeleton_branches(&mut skeleton, width, height, 5.0);
-    let (junction_candidates, junction_rejections) =
-        topology_bifurcation_analysis(&skeleton, ridge_confidence, width, height, false);
+    let (junction_candidates, junction_rejections) = topology_bifurcation_analysis(
+        &skeleton,
+        ridge_confidence,
+        contact_confidence,
+        width,
+        height,
+        false,
+    );
     let trace_junction_candidates = junction_candidates.clone();
     let endpoints =
         classify_topology_endpoints(&skeleton, ridge_confidence, ridge_coherence, width, height);
@@ -2308,6 +2317,7 @@ fn topology_bifurcation_events(
     topology_cluster_bifurcation_events(
         skeleton,
         ridge_confidence,
+        ridge_confidence,
         width,
         height,
         allow_edge_branches,
@@ -2317,6 +2327,7 @@ fn topology_bifurcation_events(
 fn topology_bifurcation_analysis(
     skeleton: &[bool],
     ridge_confidence: &[f64],
+    contact_confidence: &[f64],
     width: usize,
     height: usize,
     allow_edge_branches: bool,
@@ -2324,23 +2335,29 @@ fn topology_bifurcation_analysis(
     let events = topology_cluster_bifurcation_events(
         skeleton,
         ridge_confidence,
+        contact_confidence,
         width,
         height,
         allow_edge_branches,
     );
-    let rejections = topology_local_junction_rejections(skeleton, ridge_confidence, width, height);
+    let rejections =
+        topology_local_junction_rejections(skeleton, contact_confidence, width, height);
     (events, rejections)
 }
 
 fn topology_cluster_bifurcation_events(
     skeleton: &[bool],
     ridge_confidence: &[f64],
+    contact_confidence: &[f64],
     width: usize,
     height: usize,
     allow_edge_branches: bool,
 ) -> Vec<RidgeTopologyEvent> {
     const MIN_TOPOLOGY_SUPPORT: f64 = 0.35;
     const MIN_BRANCH_LENGTH: f64 = 3.0;
+    const MIN_BOUNDARY_DISTANCE: f64 = 6.0;
+    const MIN_FOREGROUND_CONFIDENCE: f64 = 0.45;
+    const MIN_CONTACT_SUPPORT: f64 = 0.65;
     let degrees = skeleton_degrees(skeleton, width, height);
     let mut visited = vec![false; skeleton.len()];
     let mut events = Vec::new();
@@ -2365,13 +2382,27 @@ fn topology_cluster_bifurcation_events(
                 continue;
             };
             let boundary_distance = topology_boundary_distance(
-                ridge_confidence,
+                contact_confidence,
                 width,
                 height,
                 anchor % width,
                 anchor / width,
                 10,
             );
+            let contact_support = topology_contact_support(
+                contact_confidence,
+                width,
+                height,
+                anchor % width,
+                anchor / width,
+                4,
+            );
+            if boundary_distance < MIN_BOUNDARY_DISTANCE
+                || contact_confidence[anchor] < MIN_FOREGROUND_CONFIDENCE
+                || contact_support < MIN_CONTACT_SUPPORT
+            {
+                continue;
+            }
             events.push(RidgeTopologyEvent {
                 kind: RidgeTopologyKind::Bifurcation,
                 x: (anchor % width) as f64,
@@ -2390,12 +2421,15 @@ fn topology_cluster_bifurcation_events(
 
 fn topology_local_junction_rejections(
     skeleton: &[bool],
-    ridge_confidence: &[f64],
+    contact_confidence: &[f64],
     width: usize,
     height: usize,
 ) -> Vec<TopologyJunctionRejection> {
     const MIN_TOPOLOGY_SUPPORT: f64 = 0.35;
     const MIN_BRANCH_LENGTH: f64 = 3.0;
+    const MIN_BOUNDARY_DISTANCE: f64 = 6.0;
+    const MIN_FOREGROUND_CONFIDENCE: f64 = 0.45;
+    const MIN_CONTACT_SUPPORT: f64 = 0.65;
     let degrees = skeleton_degrees(skeleton, width, height);
     let mut rejections = Vec::new();
     for y in 1..height - 1 {
@@ -2415,14 +2449,21 @@ fn topology_local_junction_rejections(
                 .filter(|branch| branch.length >= MIN_BRANCH_LENGTH)
                 .collect::<Vec<_>>();
             let boundary_distance =
-                topology_boundary_distance(ridge_confidence, width, height, x, y, 10);
+                topology_boundary_distance(contact_confidence, width, height, x, y, 10);
             if sustained_branches.len() < 3 {
                 continue;
             }
             let topology_support = branch_topology_support(&sustained_branches);
-            let foreground_confidence = ridge_confidence[seed];
+            let foreground_confidence = contact_confidence[seed];
+            let contact_support =
+                topology_contact_support(contact_confidence, width, height, x, y, 4);
             let reason = if topology_bifurcation_signature(&sustained_branches).is_none() {
                 TopologyJunctionRejectionReason::InvalidBranchGeometry
+            } else if boundary_distance < MIN_BOUNDARY_DISTANCE
+                || foreground_confidence < MIN_FOREGROUND_CONFIDENCE
+                || contact_support < MIN_CONTACT_SUPPORT
+            {
+                TopologyJunctionRejectionReason::NearBoundary
             } else if topology_support < MIN_TOPOLOGY_SUPPORT {
                 TopologyJunctionRejectionReason::LowConfidence
             } else {
@@ -3027,6 +3068,33 @@ fn topology_boundary_distance(
         }
     }
     best.min(max_radius as f64 + 1.0)
+}
+
+fn topology_contact_support(
+    confidence: &[f64],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    radius: usize,
+) -> f64 {
+    let mut total = 0.0;
+    let mut samples = 0;
+    for sample_y in y.saturating_sub(radius)..=(y + radius).min(height - 1) {
+        for sample_x in x.saturating_sub(radius)..=(x + radius).min(width - 1) {
+            let distance = (sample_x as f64 - x as f64).hypot(sample_y as f64 - y as f64);
+            if distance > radius as f64 {
+                continue;
+            }
+            total += confidence[sample_y * width + sample_x];
+            samples += 1;
+        }
+    }
+    if samples == 0 {
+        0.0
+    } else {
+        total / samples as f64
+    }
 }
 
 fn suppress_nearby_topology_events(
@@ -3766,6 +3834,87 @@ mod tests {
         let events = extract_ridge_topology(&image, &confidence).topology;
 
         assert!(events.iter().all(|event| event.x > 4.0));
+    }
+
+    #[test]
+    fn hard_bifurcations_require_contact_interior_support() {
+        fn y_junction(width: usize, height: usize, center_x: usize, center_y: usize) -> Vec<bool> {
+            let mut skeleton = vec![false; width * height];
+            for step in 0..=7 {
+                skeleton[(center_y + step) * width + center_x] = true;
+                skeleton[(center_y - step) * width + center_x.saturating_sub(step)] = true;
+                skeleton[(center_y - step) * width + center_x + step] = true;
+            }
+            skeleton
+        }
+
+        let width = 25;
+        let height = 25;
+        let mut confidence = vec![1.0; width * height];
+        for y in 0..height {
+            for x in 0..=3 {
+                confidence[y * width + x] = 0.0;
+            }
+        }
+
+        let interior = y_junction(width, height, 14, 12);
+        let (interior_events, interior_rejections) = topology_bifurcation_analysis(
+            &interior,
+            &confidence,
+            &confidence,
+            width,
+            height,
+            false,
+        );
+        assert_eq!(interior_events.len(), 1);
+        assert!(interior_rejections.iter().all(|rejection| {
+            rejection.reason != TopologyJunctionRejectionReason::NearBoundary
+        }));
+
+        let peripheral = y_junction(width, height, 8, 12);
+        let (peripheral_events, peripheral_rejections) = topology_bifurcation_analysis(
+            &peripheral,
+            &confidence,
+            &confidence,
+            width,
+            height,
+            false,
+        );
+        assert!(peripheral_events.is_empty());
+        assert!(peripheral_rejections.iter().any(|rejection| {
+            rejection.reason == TopologyJunctionRejectionReason::NearBoundary
+        }));
+    }
+
+    #[test]
+    fn hard_bifurcation_contact_gate_uses_contact_not_ridge_center_confidence() {
+        let width = 25;
+        let height = 25;
+        let mut skeleton = vec![false; width * height];
+        let center_x = 12;
+        let center_y = 12;
+        for step in 0..=7 {
+            skeleton[(center_y + step) * width + center_x] = true;
+            skeleton[(center_y - step) * width + center_x.saturating_sub(step)] = true;
+            skeleton[(center_y - step) * width + center_x + step] = true;
+        }
+        let mut ridge_confidence = vec![1.0; width * height];
+        ridge_confidence[center_y * width + center_x] = 0.0;
+        let contact_confidence = vec![1.0; width * height];
+
+        let (events, rejections) = topology_bifurcation_analysis(
+            &skeleton,
+            &ridge_confidence,
+            &contact_confidence,
+            width,
+            height,
+            false,
+        );
+
+        assert_eq!(events.len(), 1);
+        assert!(rejections.iter().all(|rejection| {
+            rejection.reason != TopologyJunctionRejectionReason::NearBoundary
+        }));
     }
 
     #[test]
