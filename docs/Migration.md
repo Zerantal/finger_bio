@@ -168,12 +168,14 @@ existing Python diagnostic workflow into the Rust CLI:
   now contribute to aggregate topology support, while border-truncated and
   uncertainty-truncated endpoint matches are exported separately in
   `topology-pairwise.csv`, `hypothesis-pairwise.csv`, and
-  `hypothesis-endpoint-matches.csv` as weak diagnostic evidence. A separate `branch_anomaly`
-  soft-topology kind records weak Gabor-supported branch-like structures that
-  are not yet reliable enough to score as normal junction evidence. These
-  anomalies are exported and shown in descriptor galleries, but are excluded
-  from the current soft-support match score until repeatability can be
-  established across enrollment frames. Soft topology remains diagnostic-only
+  `hypothesis-endpoint-matches.csv` as weak diagnostic evidence. A separate
+  `branch_anomaly` soft-topology kind records relaxed-skeleton junction
+  candidates that are not yet reliable enough to score as normal junction
+  evidence. Earlier ray-probe branch texture hints were removed because they
+  produced many non-topological artifacts. Branch anomalies are exported and
+  shown in descriptor galleries, but are excluded from the current soft-support
+  match score until repeatability can be established across enrollment frames.
+  Soft topology remains diagnostic-only
   until repeatability and false-pair separation are established.
 - `frame-verify` builds a descriptor-only template from graph-supported
   and complementary enrollment frames and writes per-probe, per-subtemplate,

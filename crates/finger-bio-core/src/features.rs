@@ -1042,15 +1042,6 @@ fn extract_ridge_topology_with_orientation(
         &soft_topology,
         &junction_candidates,
     ));
-    soft_topology.extend(soft_branch_anomaly_events(
-        gabor,
-        ridge_confidence,
-        ridge_orientation,
-        ridge_coherence,
-        &evidence,
-        &soft_topology,
-        &junction_candidates,
-    ));
     let soft_topology = suppress_nearby_soft_events(soft_topology, 4.0);
     let mut events = hard_ending_events(
         &endpoints,
@@ -1829,115 +1820,6 @@ fn soft_junction_events_from_relaxed_candidates(
             uncertainty_fraction: 1.0,
         })
         .collect()
-}
-
-fn soft_branch_anomaly_events(
-    gabor: &GrayImage,
-    ridge_confidence: &[f64],
-    ridge_orientation: &[f64],
-    ridge_coherence: &[f64],
-    evidence: &RidgeEvidence,
-    existing_soft: &[SoftTopologyEvent],
-    hard_candidates: &[RidgeTopologyEvent],
-) -> Vec<SoftTopologyEvent> {
-    let width = gabor.width();
-    let height = gabor.height();
-    let soft_threshold = evidence.relaxed_ridge_threshold.saturating_add(20);
-    let mut events = Vec::new();
-    for y in 3..height.saturating_sub(3) {
-        for x in 3..width.saturating_sub(3) {
-            let index = y * width + x;
-            if !evidence.relaxed_ridge[index]
-                || ridge_confidence[index] < 0.25
-                || ridge_coherence[index] < 0.05
-            {
-                continue;
-            }
-            if existing_soft
-                .iter()
-                .any(|soft| (soft.x - x as f64).hypot(soft.y - y as f64) <= 3.0)
-                || hard_candidates
-                    .iter()
-                    .any(|hard| (hard.x - x as f64).hypot(hard.y - y as f64) <= 3.0)
-            {
-                continue;
-            }
-            let trunk = ridge_orientation[index];
-            let trunk_forward =
-                soft_ray_dark_support(gabor, x as f64, y as f64, trunk, soft_threshold);
-            let trunk_backward = soft_ray_dark_support(
-                gabor,
-                x as f64,
-                y as f64,
-                wrap_angle(trunk + PI),
-                soft_threshold,
-            );
-            if trunk_forward < 0.55 || trunk_backward < 0.55 {
-                continue;
-            }
-            let mut best_branch = None;
-            for offset in [
-                -75.0_f64.to_radians(),
-                -60.0_f64.to_radians(),
-                -45.0_f64.to_radians(),
-                45.0_f64.to_radians(),
-                60.0_f64.to_radians(),
-                75.0_f64.to_radians(),
-            ] {
-                let branch = wrap_angle(trunk + offset);
-                let support =
-                    soft_ray_dark_support(gabor, x as f64, y as f64, branch, soft_threshold);
-                if support < 0.45 {
-                    continue;
-                }
-                let score = trunk_forward.min(trunk_backward) * support * ridge_confidence[index];
-                if best_branch.is_none_or(|(_, current_score)| score > current_score) {
-                    best_branch = Some((branch, score));
-                }
-            }
-            let Some((branch, score)) = best_branch else {
-                continue;
-            };
-            events.push(SoftTopologyEvent {
-                kind: SoftTopologyKind::BranchAnomaly,
-                x: x as f64,
-                y: y as f64,
-                other_x: None,
-                other_y: None,
-                confidence: score * 0.25,
-                directions: vec![wrap_angle(trunk + PI), trunk, branch],
-                length: 0.0,
-                uncertainty_fraction: 1.0,
-            });
-        }
-    }
-    events.sort_by(|left, right| right.confidence.total_cmp(&left.confidence));
-    suppress_nearby_soft_events(events, 5.0)
-        .into_iter()
-        .take(12)
-        .collect()
-}
-
-fn soft_ray_dark_support(gabor: &GrayImage, x: f64, y: f64, direction: f64, threshold: u8) -> f64 {
-    let mut support = 0.0;
-    let mut total = 0.0;
-    for distance in 2..=8 {
-        let sample_x = (x + direction.cos() * distance as f64).round() as isize;
-        let sample_y = (y + direction.sin() * distance as f64).round() as isize;
-        if sample_x < 0
-            || sample_y < 0
-            || sample_x >= gabor.width() as isize
-            || sample_y >= gabor.height() as isize
-        {
-            continue;
-        }
-        total += 1.0;
-        let pixel = gabor.pixels()[sample_y as usize * gabor.width() + sample_x as usize];
-        if pixel <= threshold {
-            support += 1.0;
-        }
-    }
-    if total == 0.0 { 0.0 } else { support / total }
 }
 
 fn suppress_nearby_soft_events(

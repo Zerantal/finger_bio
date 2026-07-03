@@ -61,9 +61,10 @@ without changing descriptor matching.
 
 Soft topology is deliberately weaker evidence. It records continuations across
 uncertain breaks, uncertain junctions, and `branch_anomaly` events found from
-relaxed ridge evidence. `branch_anomaly` events are exported and drawn so we can
-study repeatability, but they are excluded from the current soft-support score
-used in pairwise hypothesis diagnostics.
+relaxed-skeleton junction candidates that are not accepted as hard topology.
+`branch_anomaly` events are exported and drawn so we can study repeatability,
+but they are excluded from the current soft-support score used in pairwise
+hypothesis diagnostics.
 
 ## Real captured frame stitching
 

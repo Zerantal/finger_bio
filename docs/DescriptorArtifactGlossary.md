@@ -133,13 +133,15 @@ it comes from relaxed or uncertain evidence.
 
 ### branch anomaly
 
-A relaxed branch-like event that may indicate a true weak bifurcation or bridge,
-but is not yet trusted as hard topology.
+A relaxed-skeleton junction candidate that may indicate a true weak bifurcation
+or bridge, but is not yet trusted as hard topology.
 
 This is drawn in yellow. Branch anomalies are exported and visualized so their
 repeatability can be studied, especially around visually plausible bifurcations
 that the hard skeleton misses. They are currently diagnostic/weak evidence, not
-normal accepted topology support.
+normal accepted topology support. Earlier builds also emitted ray-probe
+branch-like texture hints; those were removed because they often corresponded to
+ordinary neighbouring ridge texture rather than a repeatable topological event.
 
 ## Junction candidate diagnostics
 
