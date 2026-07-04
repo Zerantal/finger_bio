@@ -168,9 +168,14 @@ topology_combined_weighted_support =
 The combined score is diagnostic by default. When frame stitching is run with
 `--enable-combined-topology-promotion`, a rejected descriptor-only edge may be
 promoted if its descriptor transform is still plausible and the combined
-topology score is high enough. This experimental path is intended for evaluating
-whether anchored ridge-flow support can safely recover missed overlaps; the CSVs
-still report the hard topology and anchor-descriptor components separately.
+topology score is high enough. The promotion path first requires the
+descriptor-selected transform to have plausible combined topology support, then
+also checks the retained RANSAC hypotheses for the same pair. If a lower-ranked
+hypothesis has stronger combined topology support and still passes the
+descriptor near-miss gates, that transform is used for the promoted edge. This
+experimental path is intended for evaluating whether anchored ridge-flow support
+can safely recover missed overlaps; the CSVs still report the hard topology and
+anchor-descriptor components separately.
 
 `topology-comparison.csv` / `topology-comparison.md` rank accepted and rejected
 edges by this combined score. `topology-hypothesis-summary.csv` compares the
@@ -309,7 +314,7 @@ runtime remains practical for multi-seed / multi-identity sweeps
 | `topology-trace-junctions.csv` | trace diagnostic | Junction candidates from the older ridge-centre trace mask. |
 | `topology-anchor-descriptors.csv` | topology-anchored ridge-flow audit | Frame-covering anchor-relative ridge orientation descriptors extracted around accepted hard bifurcations and ordinary hard endings. Only hard-ridge samples contribute. |
 | `topology-pairwise.csv` | pairwise topology audit | Hard topology and endpoint support under accepted and rejected edge transforms. Ordinary endpoint matches contribute to aggregate topology support; border/uncertain endpoint matches are reported separately. |
-| `topology-anchor-pairwise.csv` | topology-anchored ridge-flow audit | Per edge transform, reports compatible topology-anchor descriptor matches and mean descriptor distance. Stage B can promote a descriptor-only edge only when descriptor geometry is sane and at least two anchor-flow descriptors agree, including one bifurcation anchor. |
+| `topology-anchor-pairwise.csv` | topology-anchored ridge-flow audit | Per edge transform, reports compatible topology-anchor descriptor matches and mean descriptor distance. The optional combined-topology promotion path can promote a descriptor-only edge only when descriptor geometry is sane, selected-transform topology support is plausible, and the selected or a retained RANSAC hypothesis has enough combined hard-topology plus anchor-flow support. |
 | `hypothesis-pairwise.csv` | RANSAC hypothesis audit | Ranked descriptor transforms with hard, endpoint, and soft topology support metrics. |
 | `hypothesis-inliers.csv` | RANSAC hypothesis audit | Feature-level inlier details for each transform. |
 | `hypothesis-soft-matches.csv` | soft topology audit | Soft-event matches under each transform. |

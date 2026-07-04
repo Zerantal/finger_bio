@@ -22,8 +22,9 @@ use finger_bio_core::{
     RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
     SoftTopologyEvent, SoftTopologyKind, TopologyJunctionRejection,
     TopologyJunctionRejectionReason, TopologyPolarity, apply_edge_acceptance, axial_angle_delta,
-    connected_components, extract_features, feature_spread, match_features,
-    measure_descriptor_edge, measure_mosaic_edge, ransac_similarity, transform_angle_error_degrees,
+    connected_components, edge_geometry_score, extract_features, feature_spread, match_features,
+    measure_descriptor_edge, measure_mosaic_edge, neighbor_consistency, patch_overlap_ratio,
+    ransac_similarity, spectral_distance, transform_angle_error_degrees,
     transform_translation_error,
 };
 
@@ -325,6 +326,25 @@ struct TopologyHypothesisStats {
     mean_anchor_descriptor_position_error: f64,
     mean_anchor_descriptor_direction_error_degrees: f64,
     mean_anchor_descriptor_distance_degrees: f64,
+}
+
+#[derive(Clone, Debug)]
+struct TopologyPromotionCandidate {
+    transform: SimilarityTransform,
+    stats: TopologyHypothesisStats,
+    inliers: usize,
+    average_hamming: f64,
+    average_spectral: f64,
+    residual_rms: f64,
+    inlier_spread: f64,
+    orientation_rms_degrees: f64,
+    pair_distance_rms: f64,
+    overlap_ratio: f64,
+    neighbor_consistency: f64,
+    neighbor_hits: usize,
+    neighbor_total: usize,
+    geometry_score: f64,
+    score: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -1879,7 +1899,7 @@ fn write_frame_stitch(
     apply_edge_acceptance(frames.len(), &mut edges, acceptance_config);
     apply_topology_anchor_corroboration(frames, &mut edges);
     if enable_combined_topology_promotion {
-        apply_combined_topology_promotion(frames, &mut edges);
+        apply_combined_topology_promotion(frames, &mut edges, measurement);
     }
     write_frame_acceptance_diagnostics(
         output_dir,
@@ -2672,21 +2692,218 @@ fn apply_topology_anchor_corroboration(frames: &[FrameInput], edges: &mut [Mosai
     }
 }
 
-fn apply_combined_topology_promotion(frames: &[FrameInput], edges: &mut [MosaicEdge]) {
+fn apply_combined_topology_promotion(
+    frames: &[FrameInput],
+    edges: &mut [MosaicEdge],
+    measurement: EdgeMeasurementConfig,
+) {
     let anchor_descriptors = topology_anchor_descriptors(frames);
     let anchors_by_frame = topology_anchors_by_frame(frames.len(), &anchor_descriptors);
     for edge in edges {
         if edge.accepted || !combined_topology_promotion_descriptor_gate(edge) {
             continue;
         }
-        let stats =
-            topology_hypothesis_stats(frames, &anchors_by_frame, edge.a, edge.b, edge.transform_ab);
-        if combined_topology_support_promotes(&stats) {
-            edge.accepted = true;
-            edge.topology_anchor_confirmed = true;
-            edge.promotion_support = stats.anchor_descriptor_matches;
+        if let Some(candidate) =
+            best_combined_topology_promotion_candidate(frames, &anchors_by_frame, edge, measurement)
+        {
+            apply_topology_promotion_candidate(edge, &candidate);
         }
     }
+}
+
+fn best_combined_topology_promotion_candidate(
+    frames: &[FrameInput],
+    anchors_by_frame: &[Vec<TopologyAnchorDescriptor>],
+    edge: &MosaicEdge,
+    measurement: EdgeMeasurementConfig,
+) -> Option<TopologyPromotionCandidate> {
+    let selected_stats =
+        topology_hypothesis_stats(frames, anchors_by_frame, edge.a, edge.b, edge.transform_ab);
+    if !combined_topology_support_promotes(&selected_stats) {
+        return None;
+    }
+    let mut best = Some(topology_promotion_candidate_from_edge(edge, selected_stats));
+
+    let tentative = match_features(
+        &frames[edge.a].features,
+        &frames[edge.b].features,
+        measurement.matching,
+    );
+    let ransac = ransac_similarity(
+        &frames[edge.a].features,
+        &frames[edge.b].features,
+        &tentative,
+        measurement.ransac_error,
+    );
+    for hypothesis in &ransac.hypotheses {
+        let Some(candidate) = topology_promotion_candidate_from_hypothesis(
+            frames,
+            anchors_by_frame,
+            edge,
+            hypothesis,
+            measurement,
+        ) else {
+            continue;
+        };
+        if !combined_topology_promotion_candidate_gate(&candidate)
+            || !combined_topology_support_promotes(&candidate.stats)
+        {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|current| topology_promotion_candidate_should_replace(current, &candidate))
+        {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+fn topology_promotion_candidate_should_replace(
+    current: &TopologyPromotionCandidate,
+    candidate: &TopologyPromotionCandidate,
+) -> bool {
+    let combined_gain = candidate.stats.topology_combined_weighted_support
+        - current.stats.topology_combined_weighted_support;
+    if combined_gain < 1.0 {
+        return false;
+    }
+    if candidate.orientation_rms_degrees > current.orientation_rms_degrees + 2.0 {
+        return false;
+    }
+    if candidate.pair_distance_rms > current.pair_distance_rms + 0.75 {
+        return false;
+    }
+    if candidate.residual_rms > current.residual_rms + 1.0 {
+        return false;
+    }
+    candidate
+        .stats
+        .topology_combined_weighted_support
+        .total_cmp(&current.stats.topology_combined_weighted_support)
+        .then_with(|| candidate.inliers.cmp(&current.inliers))
+        .then_with(|| candidate.score.total_cmp(&current.score))
+        .is_gt()
+}
+
+fn topology_promotion_candidate_from_edge(
+    edge: &MosaicEdge,
+    stats: TopologyHypothesisStats,
+) -> TopologyPromotionCandidate {
+    TopologyPromotionCandidate {
+        transform: edge.transform_ab,
+        stats,
+        inliers: edge.inliers,
+        average_hamming: edge.average_hamming,
+        average_spectral: edge.average_spectral,
+        residual_rms: edge.residual_rms,
+        inlier_spread: edge.inlier_spread,
+        orientation_rms_degrees: edge.orientation_rms_degrees,
+        pair_distance_rms: edge.pair_distance_rms,
+        overlap_ratio: edge.overlap_ratio,
+        neighbor_consistency: edge.neighbor_consistency,
+        neighbor_hits: edge.neighbor_hits,
+        neighbor_total: edge.neighbor_total,
+        geometry_score: edge.geometry_score,
+        score: edge.score,
+    }
+}
+
+fn topology_promotion_candidate_from_hypothesis(
+    frames: &[FrameInput],
+    anchors_by_frame: &[Vec<TopologyAnchorDescriptor>],
+    edge: &MosaicEdge,
+    hypothesis: &RansacHypothesis,
+    measurement: EdgeMeasurementConfig,
+) -> Option<TopologyPromotionCandidate> {
+    if hypothesis.inliers.is_empty() {
+        return None;
+    }
+    let first = &frames[edge.a].features;
+    let second = &frames[edge.b].features;
+    let average_hamming = average_hamming_distance(first, second, &hypothesis.inliers);
+    let average_spectral = average_spectral_distance(first, second, &hypothesis.inliers);
+    let first_inliers = hypothesis
+        .inliers
+        .iter()
+        .map(|candidate| &first[candidate.a])
+        .collect::<Vec<_>>();
+    let second_inliers = hypothesis
+        .inliers
+        .iter()
+        .map(|candidate| &second[candidate.b])
+        .collect::<Vec<_>>();
+    let inlier_spread = feature_spread(&first_inliers).min(feature_spread(&second_inliers));
+    let overlap_ratio = patch_overlap_ratio(WIDTH, HEIGHT, hypothesis.transform, 4);
+    let neighbor = neighbor_consistency(
+        first,
+        second,
+        &hypothesis.inliers,
+        hypothesis.transform,
+        28.0,
+        7.0,
+        35.0_f64.to_radians(),
+    );
+    let geometry_score = edge_geometry_score(
+        hypothesis.inliers.len(),
+        average_hamming,
+        hypothesis.residual_rms,
+        measurement.ransac_error,
+        overlap_ratio,
+        neighbor.ratio,
+    );
+    let stats = topology_hypothesis_stats(
+        frames,
+        anchors_by_frame,
+        edge.a,
+        edge.b,
+        hypothesis.transform,
+    );
+    let score = hypothesis.inliers.len() as f64 * 100.0 + geometry_score
+        - average_hamming
+        - hypothesis.residual_rms * 5.0
+        - measurement.matching.spectral_weight * average_spectral;
+    Some(TopologyPromotionCandidate {
+        transform: hypothesis.transform,
+        stats,
+        inliers: hypothesis.inliers.len(),
+        average_hamming,
+        average_spectral,
+        residual_rms: hypothesis.residual_rms,
+        inlier_spread,
+        orientation_rms_degrees: hypothesis.orientation_rms_degrees,
+        pair_distance_rms: hypothesis.pair_distance_rms,
+        overlap_ratio,
+        neighbor_consistency: neighbor.ratio,
+        neighbor_hits: neighbor.hits,
+        neighbor_total: neighbor.total,
+        geometry_score,
+        score,
+    })
+}
+
+fn apply_topology_promotion_candidate(
+    edge: &mut MosaicEdge,
+    candidate: &TopologyPromotionCandidate,
+) {
+    edge.accepted = true;
+    edge.topology_anchor_confirmed = true;
+    edge.promotion_support = candidate.stats.anchor_descriptor_matches;
+    edge.transform_ab = candidate.transform;
+    edge.inliers = candidate.inliers;
+    edge.average_hamming = candidate.average_hamming;
+    edge.average_spectral = candidate.average_spectral;
+    edge.residual_rms = candidate.residual_rms;
+    edge.inlier_spread = candidate.inlier_spread;
+    edge.orientation_rms_degrees = candidate.orientation_rms_degrees;
+    edge.pair_distance_rms = candidate.pair_distance_rms;
+    edge.overlap_ratio = candidate.overlap_ratio;
+    edge.neighbor_consistency = candidate.neighbor_consistency;
+    edge.neighbor_hits = candidate.neighbor_hits;
+    edge.neighbor_total = candidate.neighbor_total;
+    edge.geometry_score = candidate.geometry_score;
+    edge.score = candidate.score;
 }
 
 fn combined_topology_promotion_descriptor_gate(edge: &MosaicEdge) -> bool {
@@ -2696,6 +2913,15 @@ fn combined_topology_promotion_descriptor_gate(edge: &MosaicEdge) -> bool {
         && edge.residual_rms <= COMBINED_TOPOLOGY_PROMOTE_MAX_RESIDUAL
         && edge.orientation_rms_degrees <= COMBINED_TOPOLOGY_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
         && edge.pair_distance_rms <= COMBINED_TOPOLOGY_PROMOTE_MAX_PAIR_DISTANCE_RMS
+}
+
+fn combined_topology_promotion_candidate_gate(candidate: &TopologyPromotionCandidate) -> bool {
+    candidate.inliers >= COMBINED_TOPOLOGY_PROMOTE_MIN_INLIERS
+        && candidate.average_hamming <= COMBINED_TOPOLOGY_PROMOTE_MAX_HAMMING
+        && candidate.residual_rms <= COMBINED_TOPOLOGY_PROMOTE_MAX_RESIDUAL
+        && candidate.orientation_rms_degrees
+            <= COMBINED_TOPOLOGY_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
+        && candidate.pair_distance_rms <= COMBINED_TOPOLOGY_PROMOTE_MAX_PAIR_DISTANCE_RMS
 }
 
 fn combined_topology_support_promotes(stats: &TopologyHypothesisStats) -> bool {
@@ -4027,6 +4253,23 @@ fn average_hamming_distance(
             first[candidate.a]
                 .descriptor
                 .hamming_distance(&second[candidate.b].descriptor) as f64
+        })
+        .sum::<f64>()
+        / inliers.len() as f64
+}
+
+fn average_spectral_distance(
+    first: &[Feature],
+    second: &[Feature],
+    inliers: &[finger_bio_core::FeatureMatch],
+) -> f64 {
+    if inliers.is_empty() {
+        return 9_999.0;
+    }
+    inliers
+        .iter()
+        .map(|candidate| {
+            spectral_distance(&first[candidate.a].spectral, &second[candidate.b].spectral)
         })
         .sum::<f64>()
         / inliers.len() as f64
