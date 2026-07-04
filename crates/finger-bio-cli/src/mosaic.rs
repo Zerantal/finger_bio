@@ -42,9 +42,9 @@ const COMBINED_TOPOLOGY_PROMOTE_MIN_ANCHOR_SUPPORT: f64 = 0.15;
 const COMBINED_TOPOLOGY_PROMOTE_MIN_HARD_SUPPORT: usize = 2;
 const COMBINED_TOPOLOGY_PROMOTE_MAX_HAMMING: f64 = 40.0;
 const COMBINED_TOPOLOGY_PROMOTE_MAX_RESIDUAL: f64 = 8.0;
-const COMBINED_TOPOLOGY_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 12.0;
-const COMBINED_TOPOLOGY_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 4.0;
-const COMBINED_TOPOLOGY_PROMOTE_MIN_INLIERS: usize = 2;
+const COMBINED_TOPOLOGY_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 4.0;
+const COMBINED_TOPOLOGY_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 3.5;
+const COMBINED_TOPOLOGY_PROMOTE_MIN_INLIERS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 enum SampleMode {
@@ -493,6 +493,45 @@ struct BenchmarkRunSpec {
     output: PathBuf,
 }
 
+#[derive(Clone)]
+struct TopologyPromotionDiagnostic {
+    case_name: String,
+    run_id: String,
+    identity: String,
+    seed: u64,
+    a: String,
+    b: String,
+    correct: bool,
+    truth_overlap_ratio: f64,
+    gt_angle_error_degrees: f64,
+    gt_translation_error: f64,
+    inliers: usize,
+    average_hamming: f64,
+    average_spectral: f64,
+    residual_rms: f64,
+    inlier_spread: f64,
+    orientation_rms_degrees: f64,
+    pair_distance_rms: f64,
+    estimated_overlap_ratio: f64,
+    neighbor_consistency: f64,
+    neighbor_hits: usize,
+    neighbor_total: usize,
+    geometry_score: f64,
+    score: f64,
+    angle_degrees: f64,
+    tx: f64,
+    ty: f64,
+    topology_support: usize,
+    topology_weighted_support: usize,
+    topology_combined_weighted_support: f64,
+    ending_support: usize,
+    bifurcation_support: usize,
+    gap_support: usize,
+    ordinary_endpoint_support: usize,
+    anchor_descriptor_matches: usize,
+    anchor_descriptor_weighted_support: f64,
+}
+
 #[derive(Clone, Debug)]
 struct BenchmarkSummaryRecord {
     case_name: String,
@@ -541,6 +580,11 @@ struct EdgeAuditMetrics {
     overlapping_pairs: usize,
     correct_accepted_edges: usize,
     bad_accepted_edges: usize,
+    topology_promoted_edges: usize,
+    correct_topology_promoted_edges: usize,
+    bad_topology_promoted_edges: usize,
+    topology_promotion_precision: f64,
+    topology_promotion_recall_gain: f64,
     edge_precision: f64,
     edge_recall: f64,
     ground_truth_largest_component: usize,
@@ -719,10 +763,14 @@ pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
             .map(|spec| run_benchmark_spec(spec, arguments.run_artifacts, params.as_ref()))
             .collect::<AppResult<Vec<_>>>()
     })?;
-    indexed_rows.sort_by_key(|(index, _, _)| *index);
+    indexed_rows.sort_by_key(|(index, _, _, _)| *index);
+    let mut promotion_diagnostics = Vec::new();
     let rows = indexed_rows
         .into_iter()
-        .map(|(_, case, row)| (case, row))
+        .map(|(_, case, row, diagnostics)| {
+            promotion_diagnostics.extend(diagnostics);
+            (case, row)
+        })
         .collect::<Vec<_>>();
     let gates = benchmark_gate_results(arguments, &rows);
     write_benchmark_outputs(
@@ -732,6 +780,7 @@ pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
         &seeds,
         &cases,
         &rows,
+        &promotion_diagnostics,
         &gates,
         arguments.run_artifacts,
         arguments.benchmark_jobs,
@@ -820,7 +869,12 @@ fn run_benchmark_spec(
     spec: &BenchmarkRunSpec,
     run_artifacts: bool,
     params: Option<&crate::stitch::StitchParams>,
-) -> AppResult<(usize, BenchmarkCase, SummaryRow)> {
+) -> AppResult<(
+    usize,
+    BenchmarkCase,
+    SummaryRow,
+    Vec<TopologyPromotionDiagnostic>,
+)> {
     println!(
         "[{}/{}] mosaic-benchmark {} {} seed={}",
         spec.index + 1,
@@ -846,6 +900,14 @@ fn run_benchmark_spec(
         &result,
         &spec.case.options,
     );
+    let promotion_diagnostics = topology_promotion_diagnostics(
+        &result,
+        &spec.case.options,
+        &spec.case.name,
+        &spec.run_id,
+        &spec.identity,
+        spec.seed,
+    );
     println!(
         "  [{}] precision={:.3} recall={:.3} bad={} estimated={}/{} largest={} runtime_s={:.2}",
         spec.run_id,
@@ -857,7 +919,7 @@ fn run_benchmark_spec(
         row.largest_component,
         row.runtime_seconds
     );
-    Ok((spec.index, spec.case.clone(), row))
+    Ok((spec.index, spec.case.clone(), row, promotion_diagnostics))
 }
 
 fn select_benchmark_identities(
@@ -1398,8 +1460,13 @@ struct EndpointTopologySupport {
 }
 
 struct TopologyHypothesisStats {
+    topology_support: usize,
     topology_weighted_support: usize,
     topology_combined_weighted_support: f64,
+    ending_support: usize,
+    bifurcation_support: usize,
+    gap_support: usize,
+    ordinary_endpoint_support: usize,
     anchor_descriptor_matches: usize,
     anchor_descriptor_weighted_support: f64,
 }
@@ -1698,8 +1765,13 @@ fn topology_hypothesis_stats(
     let topology_combined_weighted_support = topology_weighted_support as f64
         + anchor_support.weighted_support * TOPOLOGY_ANCHOR_COMBINED_SUPPORT_WEIGHT;
     TopologyHypothesisStats {
+        topology_support: ending + bifurcation + gap + endpoint_support.ordinary_support,
         topology_weighted_support,
         topology_combined_weighted_support,
+        ending_support: ending,
+        bifurcation_support: bifurcation,
+        gap_support: gap,
+        ordinary_endpoint_support: endpoint_support.ordinary_support,
         anchor_descriptor_matches: anchor_support.matches.len(),
         anchor_descriptor_weighted_support: anchor_support.weighted_support,
     }
@@ -2576,6 +2648,9 @@ fn edge_audit_metrics(
     let mut overlapping_pairs = 0;
     let mut correct_accepted_edges = 0;
     let mut bad_accepted_edges = 0;
+    let mut topology_promoted_edges = 0;
+    let mut correct_topology_promoted_edges = 0;
+    let mut bad_topology_promoted_edges = 0;
     for edge in edges {
         let truth = ground_truth[edge.b].inverse().compose(ground_truth[edge.a]);
         let truth_overlap = patch_overlap_ratio(
@@ -2593,16 +2668,26 @@ fn edge_audit_metrics(
         if !edge.accepted {
             continue;
         }
+        let topology_promoted = edge.topology_anchor_confirmed;
+        if topology_promoted {
+            topology_promoted_edges += 1;
+        }
         let correct = overlapping
             && transform_angle_error_degrees(edge.transform_ab, truth) <= options.audit_max_angle
             && transform_translation_error(edge.transform_ab, truth)
                 <= options.audit_max_translation;
         if correct {
             correct_accepted_edges += 1;
+            if topology_promoted {
+                correct_topology_promoted_edges += 1;
+            }
             correct_adjacency[edge.a].push(edge.b);
             correct_adjacency[edge.b].push(edge.a);
         } else {
             bad_accepted_edges += 1;
+            if topology_promoted {
+                bad_topology_promoted_edges += 1;
+            }
         }
     }
     let ground_truth_largest_component = largest_adjacency_component(&truth_adjacency);
@@ -2611,6 +2696,17 @@ fn edge_audit_metrics(
         overlapping_pairs,
         correct_accepted_edges,
         bad_accepted_edges,
+        topology_promoted_edges,
+        correct_topology_promoted_edges,
+        bad_topology_promoted_edges,
+        topology_promotion_precision: safe_ratio(
+            correct_topology_promoted_edges as f64,
+            (correct_topology_promoted_edges + bad_topology_promoted_edges) as f64,
+        ),
+        topology_promotion_recall_gain: safe_ratio(
+            correct_topology_promoted_edges as f64,
+            overlapping_pairs as f64,
+        ),
         edge_precision: safe_ratio(
             correct_accepted_edges as f64,
             (correct_accepted_edges + bad_accepted_edges) as f64,
@@ -2777,6 +2873,7 @@ fn write_run_outputs(
     render_mosaic(&result.patches, &result.poses)?.save_pgm(output.join("mosaic-estimated.pgm"))?;
     write_patches_csv(output, result)?;
     write_edges_csv(output, result)?;
+    write_topology_promotion_diagnostics_csv(output, result, options)?;
     write_report(output, result, options, descriptor_visuals)?;
     Ok(())
 }
@@ -3356,6 +3453,142 @@ fn write_edges_csv(output: &Path, result: &SimulationResult) -> AppResult<()> {
     Ok(())
 }
 
+fn write_topology_promotion_diagnostics_csv(
+    output: &Path,
+    result: &SimulationResult,
+    options: &MosaicOptions,
+) -> AppResult<()> {
+    let rows = topology_promotion_diagnostics(result, options, "", "", "", 0);
+    let mut text = String::from(
+        "a,b,correct,truth_overlap_ratio,gt_angle_error_deg,gt_translation_error,inliers,avg_hamming,avg_spectral,residual_rms,inlier_spread,orientation_rms_deg,pair_distance_rms,estimated_overlap_ratio,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,anchor_descriptor_matches,anchor_descriptor_weighted_support\n",
+    );
+    for row in rows {
+        text.push_str(&format!(
+            "{},{},{},{:.4},{:.2},{:.2},{},{:.2},{:.4},{:.2},{:.2},{:.2},{:.2},{:.4},{:.4},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.4},{},{},{},{},{},{:.4}\n",
+            row.a,
+            row.b,
+            yes_no(row.correct),
+            row.truth_overlap_ratio,
+            row.gt_angle_error_degrees,
+            row.gt_translation_error,
+            row.inliers,
+            row.average_hamming,
+            row.average_spectral,
+            row.residual_rms,
+            row.inlier_spread,
+            row.orientation_rms_degrees,
+            row.pair_distance_rms,
+            row.estimated_overlap_ratio,
+            row.neighbor_consistency,
+            row.neighbor_hits,
+            row.neighbor_total,
+            row.geometry_score,
+            row.score,
+            row.angle_degrees,
+            row.tx,
+            row.ty,
+            row.topology_support,
+            row.topology_weighted_support,
+            row.topology_combined_weighted_support,
+            row.ending_support,
+            row.bifurcation_support,
+            row.gap_support,
+            row.ordinary_endpoint_support,
+            row.anchor_descriptor_matches,
+            row.anchor_descriptor_weighted_support,
+        ));
+    }
+    fs::write(output.join("topology-promotions.csv"), text)?;
+    Ok(())
+}
+
+fn topology_promotion_diagnostics(
+    result: &SimulationResult,
+    options: &MosaicOptions,
+    case_name: &str,
+    run_id: &str,
+    identity: &str,
+    seed: u64,
+) -> Vec<TopologyPromotionDiagnostic> {
+    let anchor_descriptors = topology_anchor_descriptors(&result.patches);
+    let anchors_by_patch = topology_anchors_by_patch(result.patches.len(), &anchor_descriptors);
+    let mut edges: Vec<_> = result
+        .edges
+        .iter()
+        .filter(|edge| edge.accepted && edge.topology_anchor_confirmed)
+        .collect();
+    edges.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.a.cmp(&right.a))
+            .then_with(|| left.b.cmp(&right.b))
+    });
+    edges
+        .into_iter()
+        .map(|edge| {
+            let truth = result.ground_truth[edge.b]
+                .inverse()
+                .compose(result.ground_truth[edge.a]);
+            let truth_overlap = patch_overlap_ratio(
+                result.patches[edge.a].raw.image.width(),
+                result.patches[edge.a].raw.image.height(),
+                truth,
+                2,
+            );
+            let angle_error = transform_angle_error_degrees(edge.transform_ab, truth);
+            let translation_error = transform_translation_error(edge.transform_ab, truth);
+            let correct = truth_overlap >= AUDIT_MIN_TRUTH_OVERLAP
+                && angle_error <= options.audit_max_angle
+                && translation_error <= options.audit_max_translation;
+            let stats = topology_hypothesis_stats(
+                &result.patches,
+                &anchors_by_patch,
+                edge.a,
+                edge.b,
+                edge.transform_ab,
+            );
+            TopologyPromotionDiagnostic {
+                case_name: case_name.to_owned(),
+                run_id: run_id.to_owned(),
+                identity: identity.to_owned(),
+                seed,
+                a: result.patches[edge.a].raw.name.clone(),
+                b: result.patches[edge.b].raw.name.clone(),
+                correct,
+                truth_overlap_ratio: truth_overlap,
+                gt_angle_error_degrees: angle_error,
+                gt_translation_error: translation_error,
+                inliers: edge.inliers,
+                average_hamming: edge.average_hamming,
+                average_spectral: edge.average_spectral,
+                residual_rms: edge.residual_rms,
+                inlier_spread: edge.inlier_spread,
+                orientation_rms_degrees: edge.orientation_rms_degrees,
+                pair_distance_rms: edge.pair_distance_rms,
+                estimated_overlap_ratio: edge.overlap_ratio,
+                neighbor_consistency: edge.neighbor_consistency,
+                neighbor_hits: edge.neighbor_hits,
+                neighbor_total: edge.neighbor_total,
+                geometry_score: edge.geometry_score,
+                score: edge.score,
+                angle_degrees: edge.transform_ab.angle.to_degrees(),
+                tx: edge.transform_ab.tx,
+                ty: edge.transform_ab.ty,
+                topology_support: stats.topology_support,
+                topology_weighted_support: stats.topology_weighted_support,
+                topology_combined_weighted_support: stats.topology_combined_weighted_support,
+                ending_support: stats.ending_support,
+                bifurcation_support: stats.bifurcation_support,
+                gap_support: stats.gap_support,
+                ordinary_endpoint_support: stats.ordinary_endpoint_support,
+                anchor_descriptor_matches: stats.anchor_descriptor_matches,
+                anchor_descriptor_weighted_support: stats.anchor_descriptor_weighted_support,
+            }
+        })
+        .collect()
+}
+
 fn write_report(
     output: &Path,
     result: &SimulationResult,
@@ -3365,7 +3598,7 @@ fn write_report(
     let components = connected_components(result.patches.len(), &result.edges);
     let estimated = result.poses.iter().flatten().count();
     let mut report = format!(
-        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\ncombined_topology_promotion: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
+        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\ncombined_topology_promotion: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- topology-promotions.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
         options.patch_width,
         options.patch_height,
         result.patches.len(),
@@ -3448,11 +3681,16 @@ fn write_report(
         ));
     }
     report.push_str(&format!(
-        "\nedge_audit_metrics:\ntruth_overlap_threshold: {:.4}\noverlapping_pairs: {}\ncorrect_accepted_edges: {}\nbad_accepted_edges: {}\nedge_precision: {:.4}\nedge_recall: {:.4}\nground_truth_largest_component: {}\ncorrect_largest_component: {}\nrecoverable_component_recall: {:.4}\n",
+        "\nedge_audit_metrics:\ntruth_overlap_threshold: {:.4}\noverlapping_pairs: {}\ncorrect_accepted_edges: {}\nbad_accepted_edges: {}\ntopology_promoted_edges: {}\ncorrect_topology_promoted_edges: {}\nbad_topology_promoted_edges: {}\ntopology_promotion_precision: {:.4}\ntopology_promotion_recall_gain: {:.4}\nedge_precision: {:.4}\nedge_recall: {:.4}\nground_truth_largest_component: {}\ncorrect_largest_component: {}\nrecoverable_component_recall: {:.4}\n",
         AUDIT_MIN_TRUTH_OVERLAP,
         result.edge_audit.overlapping_pairs,
         result.edge_audit.correct_accepted_edges,
         result.edge_audit.bad_accepted_edges,
+        result.edge_audit.topology_promoted_edges,
+        result.edge_audit.correct_topology_promoted_edges,
+        result.edge_audit.bad_topology_promoted_edges,
+        result.edge_audit.topology_promotion_precision,
+        result.edge_audit.topology_promotion_recall_gain,
         result.edge_audit.edge_precision,
         result.edge_audit.edge_recall,
         result.edge_audit.ground_truth_largest_component,
@@ -3494,6 +3732,11 @@ struct SummaryRow {
     provisional_edges: usize,
     correct_accepted_edges: usize,
     bad_accepted_edges: usize,
+    topology_promoted_edges: usize,
+    correct_topology_promoted_edges: usize,
+    bad_topology_promoted_edges: usize,
+    topology_promotion_precision: f64,
+    topology_promotion_recall_gain: f64,
     overlapping_pairs: usize,
     edge_precision: f64,
     edge_recall: f64,
@@ -3553,6 +3796,11 @@ fn summary_row(
         provisional_edges: result.edges.iter().filter(|edge| edge.provisional).count(),
         correct_accepted_edges: result.edge_audit.correct_accepted_edges,
         bad_accepted_edges: result.edge_audit.bad_accepted_edges,
+        topology_promoted_edges: result.edge_audit.topology_promoted_edges,
+        correct_topology_promoted_edges: result.edge_audit.correct_topology_promoted_edges,
+        bad_topology_promoted_edges: result.edge_audit.bad_topology_promoted_edges,
+        topology_promotion_precision: result.edge_audit.topology_promotion_precision,
+        topology_promotion_recall_gain: result.edge_audit.topology_promotion_recall_gain,
         overlapping_pairs: result.edge_audit.overlapping_pairs,
         edge_precision: result.edge_audit.edge_precision,
         edge_recall: result.edge_audit.edge_recall,
@@ -3585,11 +3833,11 @@ fn write_batch_outputs(
     options: &MosaicOptions,
 ) -> AppResult<()> {
     let mut csv = String::from(
-        "run_id,identity,seed,output_dir,evidence_mode,graph_signature,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,correct_accepted_edges,bad_accepted_edges,overlapping_pairs,edge_precision,edge_recall,ground_truth_largest_component,correct_largest_component,recoverable_component_recall,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,jobs,edge_min_corr,edge_base_min_corr,edge_min_inliers,edge_base_min_inliers,edge_max_hamming,edge_min_spread,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
+        "run_id,identity,seed,output_dir,evidence_mode,graph_signature,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,correct_accepted_edges,bad_accepted_edges,topology_promoted_edges,correct_topology_promoted_edges,bad_topology_promoted_edges,topology_promotion_precision,topology_promotion_recall_gain,overlapping_pairs,edge_precision,edge_recall,ground_truth_largest_component,correct_largest_component,recoverable_component_recall,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,jobs,edge_min_corr,edge_base_min_corr,edge_min_inliers,edge_base_min_inliers,edge_max_hamming,edge_min_spread,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
     );
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{:016x},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{},{:.4},{},{},{},{},{},{},{},{},{},{:.2},{},{:.3},{:.3},{},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
+            "{},{},{},{},{},{:016x},{},{},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.4},{},{},{},{},{},{},{},{},{},{:.2},{},{:.3},{:.3},{},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
             csv_escape(&row.run_id),
             csv_escape(&row.identity),
             row.seed,
@@ -3603,6 +3851,11 @@ fn write_batch_outputs(
             row.provisional_edges,
             row.correct_accepted_edges,
             row.bad_accepted_edges,
+            row.topology_promoted_edges,
+            row.correct_topology_promoted_edges,
+            row.bad_topology_promoted_edges,
+            row.topology_promotion_precision,
+            row.topology_promotion_recall_gain,
             row.overlapping_pairs,
             row.edge_precision,
             row.edge_recall,
@@ -3648,9 +3901,21 @@ fn write_batch_outputs(
         .map(|row| row.correct_accepted_edges)
         .sum::<usize>();
     let bad_total = rows.iter().map(|row| row.bad_accepted_edges).sum::<usize>();
+    let topology_promoted_total = rows
+        .iter()
+        .map(|row| row.topology_promoted_edges)
+        .sum::<usize>();
+    let correct_topology_promoted_total = rows
+        .iter()
+        .map(|row| row.correct_topology_promoted_edges)
+        .sum::<usize>();
+    let bad_topology_promoted_total = rows
+        .iter()
+        .map(|row| row.bad_topology_promoted_edges)
+        .sum::<usize>();
     let overlapping_total = rows.iter().map(|row| row.overlapping_pairs).sum::<usize>();
     let report = format!(
-        "FT9201 mosaic batch validation\n==============================\n\nevidence_mode: {}\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\noverlapping_pairs_total: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nedge_precision_macro_mean: {:.4}\nedge_recall_macro_mean: {:.4}\nrecoverable_component_recall_mean: {:.4}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
+        "FT9201 mosaic batch validation\n==============================\n\nevidence_mode: {}\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\noverlapping_pairs_total: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\ntopology_promoted_edges_total: {}\ncorrect_topology_promoted_edges_total: {}\nbad_topology_promoted_edges_total: {}\ntopology_promotion_precision_aggregate: {:.4}\ntopology_promotion_recall_gain_aggregate: {:.4}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nedge_precision_macro_mean: {:.4}\nedge_recall_macro_mean: {:.4}\nrecoverable_component_recall_mean: {:.4}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
         if options.image_assisted {
             "image-assisted-legacy"
         } else {
@@ -3667,6 +3932,17 @@ fn write_batch_outputs(
         overlapping_total,
         correct_total,
         bad_total,
+        topology_promoted_total,
+        correct_topology_promoted_total,
+        bad_topology_promoted_total,
+        safe_ratio(
+            correct_topology_promoted_total as f64,
+            (correct_topology_promoted_total + bad_topology_promoted_total) as f64,
+        ),
+        safe_ratio(
+            correct_topology_promoted_total as f64,
+            overlapping_total as f64
+        ),
         safe_ratio(correct_total as f64, (correct_total + bad_total) as f64),
         safe_ratio(correct_total as f64, overlapping_total as f64),
         rows.iter().map(|row| row.edge_precision).sum::<f64>() / rows.len().max(1) as f64,
@@ -3707,11 +3983,13 @@ fn write_benchmark_outputs(
     seeds: &[u64],
     cases: &[BenchmarkCase],
     rows: &[(BenchmarkCase, SummaryRow)],
+    promotion_diagnostics: &[TopologyPromotionDiagnostic],
     gates: &[BenchmarkGateResult],
     run_artifacts: bool,
     benchmark_jobs: usize,
 ) -> AppResult<()> {
     write_benchmark_summary_csv(output, rows)?;
+    write_benchmark_topology_promotions_csv(output, promotion_diagnostics)?;
     write_benchmark_gates_csv(output, gates)?;
     let correct_total = rows
         .iter()
@@ -3721,13 +3999,25 @@ fn write_benchmark_outputs(
         .iter()
         .map(|(_, row)| row.bad_accepted_edges)
         .sum::<usize>();
+    let topology_promoted_total = rows
+        .iter()
+        .map(|(_, row)| row.topology_promoted_edges)
+        .sum::<usize>();
+    let correct_topology_promoted_total = rows
+        .iter()
+        .map(|(_, row)| row.correct_topology_promoted_edges)
+        .sum::<usize>();
+    let bad_topology_promoted_total = rows
+        .iter()
+        .map(|(_, row)| row.bad_topology_promoted_edges)
+        .sum::<usize>();
     let overlapping_total = rows
         .iter()
         .map(|(_, row)| row.overlapping_pairs)
         .sum::<usize>();
     let failed_gates = gates.iter().filter(|gate| !gate.passed).count();
     let report = format!(
-        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nbenchmark_jobs: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
+        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nbenchmark_jobs: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\ntopology_promoted_edges_total: {}\ncorrect_topology_promoted_edges_total: {}\nbad_topology_promoted_edges_total: {}\ntopology_promotion_precision_aggregate: {:.4}\ntopology_promotion_recall_gain_aggregate: {:.4}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-topology-promotions.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
         benchmark_suite_name(suite),
         rows.len(),
         cases.len(),
@@ -3741,6 +4031,17 @@ fn write_benchmark_outputs(
         yes_no(run_artifacts),
         correct_total,
         bad_total,
+        topology_promoted_total,
+        correct_topology_promoted_total,
+        bad_topology_promoted_total,
+        safe_ratio(
+            correct_topology_promoted_total as f64,
+            (correct_topology_promoted_total + bad_topology_promoted_total) as f64,
+        ),
+        safe_ratio(
+            correct_topology_promoted_total as f64,
+            overlapping_total as f64
+        ),
         overlapping_total,
         safe_ratio(correct_total as f64, (correct_total + bad_total) as f64),
         safe_ratio(correct_total as f64, overlapping_total as f64),
@@ -3765,7 +4066,7 @@ fn write_benchmark_outputs(
         program_arguments_report(),
         benchmark_case_report(cases),
         if run_artifacts {
-            "- <case>__<identity>__seed-<seed>/mosaic-report.txt\n- <case>__<identity>__seed-<seed>/pairwise-matches.csv"
+            "- <case>__<identity>__seed-<seed>/mosaic-report.txt\n- <case>__<identity>__seed-<seed>/pairwise-matches.csv\n- <case>__<identity>__seed-<seed>/topology-promotions.csv"
         } else {
             ""
         },
@@ -3779,11 +4080,11 @@ fn write_benchmark_summary_csv(
     rows: &[(BenchmarkCase, SummaryRow)],
 ) -> AppResult<()> {
     let mut csv = String::from(
-        "case,run_id,identity,seed,output_dir,evidence_mode,graph_signature,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,correct_accepted_edges,bad_accepted_edges,overlapping_pairs,edge_precision,edge_recall,ground_truth_largest_component,correct_largest_component,recoverable_component_recall,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
+        "case,run_id,identity,seed,output_dir,evidence_mode,graph_signature,patches,pairwise_edges,accepted_edges,expanded_edges,provisional_edges,correct_accepted_edges,bad_accepted_edges,topology_promoted_edges,correct_topology_promoted_edges,bad_topology_promoted_edges,topology_promotion_precision,topology_promotion_recall_gain,overlapping_pairs,edge_precision,edge_recall,ground_truth_largest_component,correct_largest_component,recoverable_component_recall,estimated_patches,linked_estimated_patches,components,nontrivial_components,largest_component,mean_angle_error_deg,max_angle_error_deg,mean_translation_error,max_translation_error,runtime_s,source_capture_coverage,source_placed_coverage,recoverable_coverage,reconstruction_iou,placement_precision,largest_component_foreground_ratio,qualified_patches,placed_qualified_patches,qualified_patch_recall\n",
     );
     for (case, row) in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{:016x},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{},{:.4},{},{},{},{},{},{},{},{},{},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
+            "{},{},{},{},{},{},{:016x},{},{},{},{},{},{},{},{},{},{},{:.4},{:.4},{},{:.4},{:.4},{},{},{:.4},{},{},{},{},{},{},{},{},{},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.4}\n",
             csv_escape(&case.name),
             csv_escape(&row.run_id),
             csv_escape(&row.identity),
@@ -3798,6 +4099,11 @@ fn write_benchmark_summary_csv(
             row.provisional_edges,
             row.correct_accepted_edges,
             row.bad_accepted_edges,
+            row.topology_promoted_edges,
+            row.correct_topology_promoted_edges,
+            row.bad_topology_promoted_edges,
+            row.topology_promotion_precision,
+            row.topology_promotion_recall_gain,
             row.overlapping_pairs,
             row.edge_precision,
             row.edge_recall,
@@ -3829,6 +4135,57 @@ fn write_benchmark_summary_csv(
         ));
     }
     fs::write(output.join("mosaic-benchmark-summary.csv"), csv)?;
+    Ok(())
+}
+
+fn write_benchmark_topology_promotions_csv(
+    output: &Path,
+    rows: &[TopologyPromotionDiagnostic],
+) -> AppResult<()> {
+    let mut csv = String::from(
+        "case,run_id,identity,seed,a,b,correct,truth_overlap_ratio,gt_angle_error_deg,gt_translation_error,inliers,avg_hamming,avg_spectral,residual_rms,inlier_spread,orientation_rms_deg,pair_distance_rms,estimated_overlap_ratio,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,anchor_descriptor_matches,anchor_descriptor_weighted_support\n",
+    );
+    for row in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{:.4},{:.2},{:.2},{},{:.2},{:.4},{:.2},{:.2},{:.2},{:.2},{:.4},{:.4},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.4},{},{},{},{},{},{:.4}\n",
+            csv_escape(&row.case_name),
+            csv_escape(&row.run_id),
+            csv_escape(&row.identity),
+            row.seed,
+            row.a,
+            row.b,
+            yes_no(row.correct),
+            row.truth_overlap_ratio,
+            row.gt_angle_error_degrees,
+            row.gt_translation_error,
+            row.inliers,
+            row.average_hamming,
+            row.average_spectral,
+            row.residual_rms,
+            row.inlier_spread,
+            row.orientation_rms_degrees,
+            row.pair_distance_rms,
+            row.estimated_overlap_ratio,
+            row.neighbor_consistency,
+            row.neighbor_hits,
+            row.neighbor_total,
+            row.geometry_score,
+            row.score,
+            row.angle_degrees,
+            row.tx,
+            row.ty,
+            row.topology_support,
+            row.topology_weighted_support,
+            row.topology_combined_weighted_support,
+            row.ending_support,
+            row.bifurcation_support,
+            row.gap_support,
+            row.ordinary_endpoint_support,
+            row.anchor_descriptor_matches,
+            row.anchor_descriptor_weighted_support,
+        ));
+    }
+    fs::write(output.join("mosaic-benchmark-topology-promotions.csv"), csv)?;
     Ok(())
 }
 
