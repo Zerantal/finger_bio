@@ -2,20 +2,20 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 use super::skeleton::{neighbor_indexes, pixel_step_length, skeleton_degrees};
+use super::topology::{topology_boundary_distance, topology_contact_support};
 use super::{
     RidgeTopologyEvent, RidgeTopologyKind, TopologyJunctionRejection,
-    TopologyJunctionRejectionReason, directional_angle_error, topology_boundary_distance,
-    topology_contact_support, wrap_angle,
+    TopologyJunctionRejectionReason, directional_angle_error, wrap_angle,
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct SkeletonBranch {
-    pub(super) direction: f64,
-    pub(super) length: f64,
-    pub(super) reaches_edge: bool,
+pub(in crate::features) struct SkeletonBranch {
+    pub(in crate::features) direction: f64,
+    pub(in crate::features) length: f64,
+    pub(in crate::features) reaches_edge: bool,
 }
 
-pub(super) fn topology_bifurcation_events(
+pub(in crate::features) fn topology_bifurcation_events(
     skeleton: &[bool],
     ridge_confidence: &[f64],
     width: usize,
@@ -32,7 +32,7 @@ pub(super) fn topology_bifurcation_events(
     )
 }
 
-pub(super) fn topology_bifurcation_analysis(
+pub(in crate::features) fn topology_bifurcation_analysis(
     skeleton: &[bool],
     ridge_confidence: &[f64],
     contact_confidence: &[f64],
@@ -307,7 +307,9 @@ fn rejection_branch_length_sum(rejection: &TopologyJunctionRejection) -> f64 {
     rejection.sustained_branch_lengths.iter().sum()
 }
 
-pub(super) fn topology_bifurcation_signature(branches: &[SkeletonBranch]) -> Option<Vec<f64>> {
+pub(in crate::features) fn topology_bifurcation_signature(
+    branches: &[SkeletonBranch],
+) -> Option<Vec<f64>> {
     if branches.len() < 3 {
         return None;
     }
@@ -363,7 +365,10 @@ pub(super) fn topology_bifurcation_signature(branches: &[SkeletonBranch]) -> Opt
     best
 }
 
-pub(super) fn deduplicate_branch_directions(branches: &mut Vec<SkeletonBranch>, tolerance: f64) {
+pub(in crate::features) fn deduplicate_branch_directions(
+    branches: &mut Vec<SkeletonBranch>,
+    tolerance: f64,
+) {
     let mut unique: Vec<SkeletonBranch> = Vec::new();
     for branch in branches.drain(..) {
         if let Some(existing) = unique.iter_mut().find(|existing| {
