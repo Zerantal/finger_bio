@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 mod descriptors;
 mod keypoints;
 mod skeleton;
+mod structural_patch;
 mod topology;
 mod topology_junctions;
 mod types;
