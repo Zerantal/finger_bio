@@ -2,6 +2,8 @@ use std::path::Path;
 
 use finger_bio_core::{Feature, GrayImage, ImageDimensions};
 
+use crate::image_output::save_rgb_png;
+
 use super::{AppResult, MosaicPatch};
 
 pub(super) fn write_feature_visualizations(
@@ -331,17 +333,6 @@ fn viridis_like(value: u8) -> [u8; 3] {
         (start[1] + (end[1] - start[1]) * fraction + 0.5) as u8,
         (start[2] + (end[2] - start[2]) * fraction + 0.5) as u8,
     ]
-}
-
-fn save_rgb_png(path: &Path, width: usize, height: usize, pixels: &[u8]) -> AppResult<()> {
-    image::save_buffer(
-        path,
-        pixels,
-        width as u32,
-        height as u32,
-        image::ColorType::Rgb8,
-    )?;
-    Ok(())
 }
 
 fn clamp_visual(value: f64) -> u8 {

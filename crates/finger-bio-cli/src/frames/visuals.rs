@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use crate::image_output::{gray_to_rgb, save_rgb_png};
+
 use super::*;
 
 pub(super) struct FrameGallery {
@@ -1693,30 +1695,6 @@ fn viridis_like(value: u8) -> [u8; 3] {
         (start[1] + (end[1] - start[1]) * fraction + 0.5) as u8,
         (start[2] + (end[2] - start[2]) * fraction + 0.5) as u8,
     ]
-}
-
-pub(super) fn save_rgb_png(
-    path: &Path,
-    width: usize,
-    height: usize,
-    pixels: &[u8],
-) -> AppResult<()> {
-    image::save_buffer(
-        path,
-        pixels,
-        width as u32,
-        height as u32,
-        image::ColorType::Rgb8,
-    )?;
-    Ok(())
-}
-
-fn gray_to_rgb(pixels: &[u8]) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity(pixels.len() * 3);
-    for value in pixels {
-        rgb.extend([*value, *value, *value]);
-    }
-    rgb
 }
 
 fn topology_evidence_rgb(hard_ridge: &GrayImage, uncertainty: &GrayImage) -> Vec<u8> {

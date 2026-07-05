@@ -1,5 +1,6 @@
 mod common;
 mod frames;
+mod image_output;
 mod mosaic;
 mod stitch;
 
