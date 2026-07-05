@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use finger_bio_core::{
-    DescriptorMode, Feature, GrayImage, MosaicEdge, RidgeTopologyEndpoint, RidgeTopologyEvent,
-    SimilarityTransform,
+    Feature, GrayImage, MosaicEdge, RidgeTopologyEndpoint, RidgeTopologyEvent, SimilarityTransform,
 };
+
+pub(super) use crate::common::{DescriptorChoice, descriptor_choice_name};
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub(super) enum SampleMode {
@@ -12,38 +13,6 @@ pub(super) enum SampleMode {
     Grid,
     #[default]
     Random,
-}
-
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-pub(super) enum DescriptorChoice {
-    #[default]
-    Random,
-    Context,
-    Hybrid,
-    Profile,
-    Structural,
-}
-
-pub(super) fn descriptor_choice_name(value: DescriptorChoice) -> &'static str {
-    match value {
-        DescriptorChoice::Random => "random",
-        DescriptorChoice::Context => "context",
-        DescriptorChoice::Hybrid => "hybrid",
-        DescriptorChoice::Profile => "profile",
-        DescriptorChoice::Structural => "structural",
-    }
-}
-
-impl From<DescriptorChoice> for DescriptorMode {
-    fn from(value: DescriptorChoice) -> Self {
-        match value {
-            DescriptorChoice::Random => Self::Random,
-            DescriptorChoice::Context => Self::Context,
-            DescriptorChoice::Hybrid => Self::Hybrid,
-            DescriptorChoice::Profile => Self::Profile,
-            DescriptorChoice::Structural => Self::Structural,
-        }
-    }
 }
 
 pub(super) fn sample_mode_name(value: SampleMode) -> &'static str {

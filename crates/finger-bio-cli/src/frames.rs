@@ -8,22 +8,25 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 
 use crate::common::AppResult;
 #[cfg(test)]
 use crate::common::shell_quote;
-pub(crate) use crate::common::{csv_escape, program_arguments_report, yes_no};
+pub(crate) use crate::common::{
+    DescriptorChoice as FrameDescriptorChoice, csv_escape, feature_config_for_descriptor,
+    program_arguments_report, yes_no,
+};
+use crate::common::{FrameFeatureOptions, frame_feature_config};
 use crate::stitch::StitchParams;
 use finger_bio_core::{
-    AnchorDescriptorSupport, DescriptorEvidence, DescriptorMode, DescriptorRarity,
-    EdgeAcceptanceConfig, EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS,
-    Feature, FeatureConfig, ForegroundConfig, GrayImage, MatchConfig, MosaicEdge, PatchEvidence,
-    RansacHypothesis, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
-    RidgeTopologyKind, SimilarityTransform, SoftTopologyEvent, SoftTopologyKind,
-    TopologyAnchorDescriptor, TopologyAnchorKind, TopologyHypothesisStats,
-    TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPatchEvidence,
-    TopologyPolarity, TopologyPromotionConfig, VerificationPolicy,
+    AnchorDescriptorSupport, DescriptorEvidence, DescriptorRarity, EdgeAcceptanceConfig,
+    EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig,
+    GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeEndpointClass,
+    RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
+    SoftTopologyEvent, SoftTopologyKind, TopologyAnchorDescriptor, TopologyAnchorKind,
+    TopologyHypothesisStats, TopologyJunctionRejection, TopologyJunctionRejectionReason,
+    TopologyPatchEvidence, TopologyPolarity, TopologyPromotionConfig, VerificationPolicy,
     apply_combined_topology_promotion, apply_edge_acceptance, average_hamming_distance,
     axial_angle_delta, best_probe_pose_support, connected_components, descriptor_rarity_weight,
     endpoint_topology_transform_support, feature_spread, match_features, measure_descriptor_edge,
@@ -72,28 +75,6 @@ const TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR: f64 = 0.25;
 const TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 1.5;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
-
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-enum FrameDescriptorChoice {
-    Random,
-    Context,
-    #[default]
-    Hybrid,
-    Profile,
-    Structural,
-}
-
-impl From<FrameDescriptorChoice> for DescriptorMode {
-    fn from(value: FrameDescriptorChoice) -> Self {
-        match value {
-            FrameDescriptorChoice::Random => Self::Random,
-            FrameDescriptorChoice::Context => Self::Context,
-            FrameDescriptorChoice::Hybrid => Self::Hybrid,
-            FrameDescriptorChoice::Profile => Self::Profile,
-            FrameDescriptorChoice::Structural => Self::Structural,
-        }
-    }
-}
 
 fn topology_polarity_name(value: TopologyPolarity) -> &'static str {
     match value {
@@ -221,19 +202,17 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     };
     let frames = load_frames(
         &frame_paths,
-        FeatureConfig {
-            max_features: arguments.max_features,
-            min_response_percentile: arguments.min_response_pct,
-            min_coherence: arguments.min_coherence,
-            nonmax_radius: arguments.nonmax_radius,
-            descriptor_mode: arguments.descriptor_mode.into(),
-            topology_polarity,
-            foreground: ForegroundConfig {
-                ridge_filter: arguments.ridge_foreground,
-                ..ForegroundConfig::default()
+        frame_feature_config(
+            arguments.descriptor_mode,
+            FrameFeatureOptions {
+                max_features: arguments.max_features,
+                min_response_percentile: arguments.min_response_pct,
+                min_coherence: arguments.min_coherence,
+                nonmax_radius: arguments.nonmax_radius,
+                ridge_foreground: arguments.ridge_foreground,
+                topology_polarity,
             },
-            ..FeatureConfig::default()
-        },
+        ),
     )?;
     let params = if let Some(params_path) = &arguments.params {
         StitchParams::from_file(params_path)?

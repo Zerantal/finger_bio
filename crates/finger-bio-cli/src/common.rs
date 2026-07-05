@@ -1,7 +1,78 @@
 use std::error::Error;
 
+use clap::ValueEnum;
+use finger_bio_core::{DescriptorMode, FeatureConfig, ForegroundConfig, TopologyPolarity};
+
 pub(crate) type AppError = Box<dyn Error + Send + Sync>;
 pub(crate) type AppResult<T> = Result<T, AppError>;
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub(crate) enum DescriptorChoice {
+    Random,
+    Context,
+    #[default]
+    Hybrid,
+    Profile,
+    Structural,
+}
+
+pub(crate) fn descriptor_choice_name(value: DescriptorChoice) -> &'static str {
+    match value {
+        DescriptorChoice::Random => "random",
+        DescriptorChoice::Context => "context",
+        DescriptorChoice::Hybrid => "hybrid",
+        DescriptorChoice::Profile => "profile",
+        DescriptorChoice::Structural => "structural",
+    }
+}
+
+impl From<DescriptorChoice> for DescriptorMode {
+    fn from(value: DescriptorChoice) -> Self {
+        match value {
+            DescriptorChoice::Random => Self::Random,
+            DescriptorChoice::Context => Self::Context,
+            DescriptorChoice::Hybrid => Self::Hybrid,
+            DescriptorChoice::Profile => Self::Profile,
+            DescriptorChoice::Structural => Self::Structural,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FrameFeatureOptions {
+    pub(crate) max_features: usize,
+    pub(crate) min_response_percentile: f64,
+    pub(crate) min_coherence: f64,
+    pub(crate) nonmax_radius: usize,
+    pub(crate) ridge_foreground: bool,
+    pub(crate) topology_polarity: TopologyPolarity,
+}
+
+pub(crate) fn feature_config_for_descriptor(descriptor_mode: DescriptorChoice) -> FeatureConfig {
+    FeatureConfig {
+        descriptor_mode: descriptor_mode.into(),
+        ..FeatureConfig::default()
+    }
+}
+
+pub(crate) fn frame_feature_config(
+    descriptor_mode: DescriptorChoice,
+    options: FrameFeatureOptions,
+) -> FeatureConfig {
+    FeatureConfig {
+        max_features: options.max_features,
+        min_response_percentile: options.min_response_percentile,
+        min_coherence: options.min_coherence,
+        nonmax_radius: options.nonmax_radius,
+        descriptor_mode: descriptor_mode.into(),
+        topology_polarity: options.topology_polarity,
+        foreground: ForegroundConfig {
+            ridge_filter: options.ridge_foreground,
+            ..ForegroundConfig::default()
+        },
+        ..FeatureConfig::default()
+    }
+}
 
 pub(crate) fn csv_escape(value: &str) -> String {
     if value.contains([',', '"', '\n']) {

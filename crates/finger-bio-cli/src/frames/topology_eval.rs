@@ -61,19 +61,17 @@ pub fn run_topology_eval_command(arguments: &TopologyEvalArgs) -> AppResult<()> 
     };
     let frames = load_frames(
         &frame_paths,
-        FeatureConfig {
-            max_features: arguments.max_features,
-            min_response_percentile: arguments.min_response_pct,
-            min_coherence: arguments.min_coherence,
-            nonmax_radius: arguments.nonmax_radius,
-            descriptor_mode: arguments.descriptor_mode.into(),
-            topology_polarity,
-            foreground: ForegroundConfig {
-                ridge_filter: arguments.ridge_foreground,
-                ..ForegroundConfig::default()
+        frame_feature_config(
+            arguments.descriptor_mode,
+            FrameFeatureOptions {
+                max_features: arguments.max_features,
+                min_response_percentile: arguments.min_response_pct,
+                min_coherence: arguments.min_coherence,
+                nonmax_radius: arguments.nonmax_radius,
+                ridge_foreground: arguments.ridge_foreground,
+                topology_polarity,
             },
-            ..FeatureConfig::default()
-        },
+        ),
     )?;
     let results = evaluate_topology_expectations(&frames, &expectations);
     write_topology_eval_outputs(

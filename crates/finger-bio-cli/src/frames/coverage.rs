@@ -62,10 +62,7 @@ pub fn run_coverage_analyze_command(arguments: &CoverageAnalyzeArgs) -> AppResul
     fs::create_dir_all(&output_dir)?;
     let frames = load_frames(
         &frame_paths,
-        FeatureConfig {
-            descriptor_mode: arguments.descriptor_mode.into(),
-            ..FeatureConfig::default()
-        },
+        feature_config_for_descriptor(arguments.descriptor_mode),
     )?;
     write_coverage_analysis(
         &frames,

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
+use finger_bio_core::DescriptorMode;
 
 use super::*;
 
@@ -53,18 +54,17 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
         return Err("max-subtemplates must be positive".into());
     }
     fs::create_dir_all(&arguments.output_dir)?;
-    let feature_config = FeatureConfig {
-        max_features: arguments.max_features,
-        min_response_percentile: arguments.min_response_pct,
-        min_coherence: arguments.min_coherence,
-        nonmax_radius: arguments.nonmax_radius,
-        descriptor_mode: arguments.descriptor_mode.into(),
-        foreground: ForegroundConfig {
-            ridge_filter: arguments.ridge_foreground,
-            ..ForegroundConfig::default()
+    let feature_config = frame_feature_config(
+        arguments.descriptor_mode,
+        FrameFeatureOptions {
+            max_features: arguments.max_features,
+            min_response_percentile: arguments.min_response_pct,
+            min_coherence: arguments.min_coherence,
+            nonmax_radius: arguments.nonmax_radius,
+            ridge_foreground: arguments.ridge_foreground,
+            topology_polarity: TopologyPolarity::BrightLines,
         },
-        ..FeatureConfig::default()
-    };
+    );
     let enrollment_paths = discover_frame_paths(std::slice::from_ref(&arguments.enrollment))?;
     let probe_paths = discover_frame_paths(&arguments.probes)?;
     let enrollment = load_frames(&enrollment_paths, feature_config)?;
