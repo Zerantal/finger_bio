@@ -1,0 +1,172 @@
+use std::fs;
+use std::path::Path;
+
+use finger_bio_core::{
+    TopologyPatchEvidence, TopologyPromotionConfig, patch_overlap_ratio,
+    topology_anchor_descriptors, topology_anchors_by_patch, topology_hypothesis_stats,
+    transform_angle_error_degrees, transform_translation_error,
+};
+
+use super::metrics::AUDIT_MIN_TRUTH_OVERLAP;
+use super::output::yes_no;
+use super::{AppResult, MosaicOptions, MosaicPatch, SimulationResult, TopologyPromotionDiagnostic};
+
+pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyPatchEvidence<'_>> {
+    patches
+        .iter()
+        .enumerate()
+        .map(|(index, patch)| TopologyPatchEvidence {
+            index,
+            dimensions: patch.raw.image.dimensions(),
+            features: &patch.features,
+            topology_binary: &patch.topology_binary,
+            topology_events: &patch.topology,
+            topology_endpoints: &patch.topology_endpoints,
+            topology_orientation: &patch.topology_orientation,
+            topology_coherence: &patch.topology_coherence,
+        })
+        .collect()
+}
+
+pub(super) fn mosaic_topology_promotion_config() -> TopologyPromotionConfig {
+    TopologyPromotionConfig::default()
+}
+
+pub(super) fn write_topology_promotion_diagnostics_csv(
+    output: &Path,
+    result: &SimulationResult,
+    options: &MosaicOptions,
+) -> AppResult<()> {
+    let rows = topology_promotion_diagnostics(result, options, "", "", "", 0);
+    let mut text = String::from(
+        "a,b,correct,truth_overlap_ratio,gt_angle_error_deg,gt_translation_error,inliers,avg_hamming,avg_spectral,residual_rms,inlier_spread,orientation_rms_deg,pair_distance_rms,estimated_overlap_ratio,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,anchor_descriptor_matches,anchor_descriptor_weighted_support\n",
+    );
+    for row in rows {
+        text.push_str(&format!(
+            "{},{},{},{:.4},{:.2},{:.2},{},{:.2},{:.4},{:.2},{:.2},{:.2},{:.2},{:.4},{:.4},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.4},{},{},{},{},{},{:.4}\n",
+            row.a,
+            row.b,
+            yes_no(row.correct),
+            row.truth_overlap_ratio,
+            row.gt_angle_error_degrees,
+            row.gt_translation_error,
+            row.inliers,
+            row.average_hamming,
+            row.average_spectral,
+            row.residual_rms,
+            row.inlier_spread,
+            row.orientation_rms_degrees,
+            row.pair_distance_rms,
+            row.estimated_overlap_ratio,
+            row.neighbor_consistency,
+            row.neighbor_hits,
+            row.neighbor_total,
+            row.geometry_score,
+            row.score,
+            row.angle_degrees,
+            row.tx,
+            row.ty,
+            row.topology_support,
+            row.topology_weighted_support,
+            row.topology_combined_weighted_support,
+            row.ending_support,
+            row.bifurcation_support,
+            row.gap_support,
+            row.ordinary_endpoint_support,
+            row.anchor_descriptor_matches,
+            row.anchor_descriptor_weighted_support,
+        ));
+    }
+    fs::write(output.join("topology-promotions.csv"), text)?;
+    Ok(())
+}
+
+pub(super) fn topology_promotion_diagnostics(
+    result: &SimulationResult,
+    options: &MosaicOptions,
+    case_name: &str,
+    run_id: &str,
+    identity: &str,
+    seed: u64,
+) -> Vec<TopologyPromotionDiagnostic> {
+    let evidence = mosaic_topology_evidence(&result.patches);
+    let config = mosaic_topology_promotion_config();
+    let anchor_descriptors = topology_anchor_descriptors(&evidence, config);
+    let anchors_by_patch = topology_anchors_by_patch(result.patches.len(), &anchor_descriptors);
+    let mut edges: Vec<_> = result
+        .edges
+        .iter()
+        .filter(|edge| edge.accepted && edge.topology_anchor_confirmed)
+        .collect();
+    edges.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.a.cmp(&right.a))
+            .then_with(|| left.b.cmp(&right.b))
+    });
+    edges
+        .into_iter()
+        .map(|edge| {
+            let truth = result.ground_truth[edge.b]
+                .inverse()
+                .compose(result.ground_truth[edge.a]);
+            let truth_overlap = patch_overlap_ratio(
+                result.patches[edge.a].raw.image.width(),
+                result.patches[edge.a].raw.image.height(),
+                truth,
+                2,
+            );
+            let angle_error = transform_angle_error_degrees(edge.transform_ab, truth);
+            let translation_error = transform_translation_error(edge.transform_ab, truth);
+            let correct = truth_overlap >= AUDIT_MIN_TRUTH_OVERLAP
+                && angle_error <= options.audit_max_angle
+                && translation_error <= options.audit_max_translation;
+            let stats = topology_hypothesis_stats(
+                &evidence,
+                &anchors_by_patch,
+                edge.a,
+                edge.b,
+                edge.transform_ab,
+                config,
+            );
+            TopologyPromotionDiagnostic {
+                case_name: case_name.to_owned(),
+                run_id: run_id.to_owned(),
+                identity: identity.to_owned(),
+                seed,
+                a: result.patches[edge.a].raw.name.clone(),
+                b: result.patches[edge.b].raw.name.clone(),
+                correct,
+                truth_overlap_ratio: truth_overlap,
+                gt_angle_error_degrees: angle_error,
+                gt_translation_error: translation_error,
+                inliers: edge.inliers,
+                average_hamming: edge.average_hamming,
+                average_spectral: edge.average_spectral,
+                residual_rms: edge.residual_rms,
+                inlier_spread: edge.inlier_spread,
+                orientation_rms_degrees: edge.orientation_rms_degrees,
+                pair_distance_rms: edge.pair_distance_rms,
+                estimated_overlap_ratio: edge.overlap_ratio,
+                neighbor_consistency: edge.neighbor_consistency,
+                neighbor_hits: edge.neighbor_hits,
+                neighbor_total: edge.neighbor_total,
+                geometry_score: edge.geometry_score,
+                score: edge.score,
+                angle_degrees: edge.transform_ab.angle.to_degrees(),
+                tx: edge.transform_ab.tx,
+                ty: edge.transform_ab.ty,
+                topology_support: stats.topology_support,
+                topology_weighted_support: stats.topology_weighted_support,
+                topology_combined_weighted_support: stats.topology_combined_weighted_support,
+                ending_support: stats.ending_support,
+                bifurcation_support: stats.bifurcation_support,
+                gap_support: stats.gap_support,
+                ordinary_endpoint_support: stats.ordinary_endpoint_support,
+                anchor_descriptor_matches: stats.anchor_descriptor_matches,
+                anchor_descriptor_weighted_support: stats.anchor_descriptor_weighted_support,
+            }
+        })
+        .collect()
+}
