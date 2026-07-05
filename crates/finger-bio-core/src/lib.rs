@@ -11,6 +11,7 @@ pub mod matching;
 pub mod placement;
 pub mod preprocess;
 pub mod topology_match;
+pub mod verification;
 
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
@@ -54,6 +55,10 @@ pub use topology_match::{
     topology_anchor_sample_position, topology_anchor_transform_support, topology_anchors_by_patch,
     topology_combined_weighted_support, topology_event_anchor, topology_gap_lengths_compatible,
     topology_hypothesis_stats, topology_transform_support, topology_weighted_support,
+};
+pub use verification::{
+    DescriptorRarity, VerificationPolicy, VerificationRarityEvidence, best_probe_pose_support,
+    descriptor_rarity_weight, verification_rarity_evidence,
 };
 
 /// Dimensions of an 8-bit grayscale fingerprint image.

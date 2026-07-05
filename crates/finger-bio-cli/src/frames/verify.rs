@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
@@ -49,20 +48,6 @@ pub struct FrameVerifyArgs {
     params: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct DescriptorRarity {
-    frame_frequency: usize,
-    cross_component_frequency: usize,
-    weight: f64,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct RarityEvidence {
-    rare_inliers: usize,
-    rarity_sum: f64,
-    rarity_mean: f64,
-}
-
 pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
     if arguments.max_subtemplates == 0 {
         return Err("max-subtemplates must be positive".into());
@@ -106,6 +91,7 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
     };
     let measurement = params.to_measurement_config();
     let acceptance = params.to_acceptance_config();
+    let verification_policy = VerificationPolicy::default();
     let mut enrollment_edges = measure_descriptor_edges(&enrollment, measurement);
     apply_edge_acceptance(enrollment.len(), &mut enrollment_edges, acceptance);
     let enrollment_poses = build_frame_poses(enrollment.len(), &enrollment_edges);
@@ -180,7 +166,7 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
         let independent: Vec<_> = pair_edges
             .iter()
             .enumerate()
-            .filter(|(_, edge)| verification_independent_accept(edge))
+            .filter(|(_, edge)| verification_policy.independent_edge(edge))
             .collect();
         for (edge_index, edge) in pair_edges.iter().enumerate() {
             let rarity = rarity_evidence[edge_index];
@@ -200,10 +186,10 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
                 rarity.rare_inliers,
                 rarity.rarity_sum,
                 rarity.rarity_mean,
-                yes_no(verification_strict(edge, acceptance)),
-                yes_no(verification_legacy_composite(edge)),
-                yes_no(verification_independent_accept(edge)),
-                yes_no(verification_rarity_secondary_edge(edge, rarity)),
+                yes_no(verification_policy.strict_edge(edge, acceptance)),
+                yes_no(verification_policy.legacy_composite_edge(edge)),
+                yes_no(verification_policy.independent_edge(edge)),
+                yes_no(verification_policy.rarity_secondary_edge(edge, rarity)),
             ));
         }
         for (edge_index, _) in &independent {
@@ -219,7 +205,7 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
         let rarity_secondary_hits = pair_edges
             .iter()
             .zip(&rarity_evidence)
-            .filter(|(edge, rarity)| verification_rarity_secondary_edge(edge, **rarity))
+            .filter(|(edge, rarity)| verification_policy.rarity_secondary_edge(edge, **rarity))
             .count();
         let rarity_rescued =
             independent.is_empty() && corroborated_hits < 2 && rarity_secondary_hits >= 2;
@@ -244,7 +230,7 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
                     })
                     .enumerate()
                     .filter(|(edge_index, edge)| {
-                        let accepted = verification_profile_witness_accept(edge);
+                        let accepted = verification_policy.profile_witness_edge(edge);
                         profile_pairwise_csv.push_str(&format!(
                             "{},{},{:.2},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.3},{:.2},{}\n",
                             csv_escape(&probe.path.display().to_string()),
@@ -555,39 +541,6 @@ fn enrollment_descriptor_rarity(
         .collect()
 }
 
-fn descriptor_rarity_weight(frame_count: usize, frame_frequency: usize) -> f64 {
-    let normalization = ((frame_count + 1) as f64).ln() + 1.0;
-    (((frame_count + 1) as f64 / (frame_frequency + 1) as f64).ln() + 1.0) / normalization
-}
-
-fn verification_rarity_evidence(
-    enrollment: &[Feature],
-    probe: &[Feature],
-    measurement: EdgeMeasurementConfig,
-    rarity: &[DescriptorRarity],
-) -> RarityEvidence {
-    let matches = match_features(enrollment, probe, measurement.matching);
-    let ransac = ransac_similarity(enrollment, probe, &matches, measurement.ransac_error);
-    let rarity_sum = ransac
-        .inliers
-        .iter()
-        .map(|inlier| rarity[inlier.a].weight)
-        .sum::<f64>();
-    RarityEvidence {
-        rare_inliers: ransac
-            .inliers
-            .iter()
-            .filter(|inlier| rarity[inlier.a].frame_frequency <= 1)
-            .count(),
-        rarity_sum,
-        rarity_mean: if ransac.inliers.is_empty() {
-            0.0
-        } else {
-            rarity_sum / ransac.inliers.len() as f64
-        },
-    }
-}
-
 fn write_descriptor_rarity_csv(
     output_dir: &Path,
     frames: &[FrameInput],
@@ -617,186 +570,9 @@ fn write_descriptor_rarity_csv(
     Ok(())
 }
 
-fn verification_strict(edge: &MosaicEdge, config: EdgeAcceptanceConfig) -> bool {
-    edge.base_accepted
-        && edge.inliers >= config.base_min_inliers
-        && edge.geometry_score >= config.min_geometry
-        && edge.neighbor_consistency >= config.min_neighbor
-}
-
-fn verification_legacy_composite(edge: &MosaicEdge) -> bool {
-    (edge.inliers >= 5 && edge.average_hamming <= 32.0)
-        || (edge.inliers >= 4 && edge.average_hamming <= 16.0)
-        || (edge.inliers >= 3 && edge.average_hamming <= 12.0)
-}
-
-fn verification_independent_accept(edge: &MosaicEdge) -> bool {
-    verification_metrics_accept(
-        edge.inliers,
-        edge.average_hamming,
-        edge.pair_distance_rms,
-        edge.residual_rms,
-        edge.inlier_spread,
-        edge.neighbor_consistency,
-        edge.geometry_score,
-    )
-}
-
-fn verification_profile_witness_accept(edge: &MosaicEdge) -> bool {
-    verification_profile_metrics_accept(
-        edge.inliers,
-        edge.average_hamming,
-        edge.pair_distance_rms,
-        edge.residual_rms,
-        edge.inlier_spread,
-        edge.neighbor_consistency,
-        edge.geometry_score,
-    )
-}
-
-fn verification_profile_metrics_accept(
-    inliers: usize,
-    average_hamming: f64,
-    pair_distance_rms: f64,
-    residual_rms: f64,
-    inlier_spread: f64,
-    neighbor_consistency: f64,
-    geometry_score: f64,
-) -> bool {
-    inliers >= 5
-        && average_hamming <= 16.0
-        && pair_distance_rms <= 4.0
-        && residual_rms <= 6.0
-        && inlier_spread >= 8.0
-        && neighbor_consistency >= 0.25
-        && geometry_score >= 40.0
-}
-
-fn verification_rarity_secondary_edge(edge: &MosaicEdge, rarity: RarityEvidence) -> bool {
-    edge.inliers >= 3
-        && edge.average_hamming <= 32.0
-        && edge.pair_distance_rms <= 4.0
-        && edge.residual_rms <= 6.0
-        && edge.inlier_spread >= 8.0
-        && edge.neighbor_consistency >= 0.25
-        && edge.geometry_score >= 40.0
-        && rarity.rare_inliers >= 1
-        && rarity.rarity_sum >= 1.2
-        && rarity.rarity_mean >= 0.4
-}
-
-fn verification_metrics_accept(
-    inliers: usize,
-    average_hamming: f64,
-    pair_distance_rms: f64,
-    residual_rms: f64,
-    inlier_spread: f64,
-    neighbor_consistency: f64,
-    geometry_score: f64,
-) -> bool {
-    ((inliers >= 5 && average_hamming <= 32.0)
-        || (inliers >= 4 && average_hamming <= 14.0)
-        || (inliers >= 3 && average_hamming <= 10.0))
-        && pair_distance_rms <= 4.0
-        && residual_rms <= 6.0
-        && inlier_spread >= 8.0
-        && neighbor_consistency >= 0.25
-        && geometry_score >= 40.0
-}
-
-fn best_probe_pose_support(
-    edges: &[MosaicEdge],
-    enrollment_indexes: &[usize],
-    component_ids: &[usize],
-    enrollment_poses: &[Option<SimilarityTransform>],
-    config: EdgeAcceptanceConfig,
-) -> (Option<usize>, usize) {
-    let mut predictions: HashMap<usize, Vec<(usize, SimilarityTransform)>> = HashMap::new();
-    for (edge_index, edge) in edges.iter().enumerate() {
-        if !edge.descriptor_corroboration_candidate {
-            continue;
-        }
-        let enrollment_index = enrollment_indexes[edge_index];
-        let Some(enrollment_pose) = enrollment_poses[enrollment_index] else {
-            continue;
-        };
-        predictions
-            .entry(component_ids[enrollment_index])
-            .or_default()
-            .push((
-                edge_index,
-                enrollment_pose.compose(edge.transform_ab.inverse()),
-            ));
-    }
-    let mut best = (None, 0_usize, 0_usize);
-    for (component, candidates) in predictions {
-        for (_, anchor) in &candidates {
-            let support: Vec<_> = candidates
-                .iter()
-                .filter(|(_, candidate)| {
-                    transform_angle_error_degrees(*anchor, *candidate)
-                        <= config.expand_angle_error_degrees
-                        && transform_translation_error(*anchor, *candidate)
-                            <= config.expand_translation_error
-                })
-                .collect();
-            let strong = support
-                .iter()
-                .filter(|(edge_index, _)| {
-                    edges[*edge_index].inliers >= config.expand_strong_inliers
-                })
-                .count();
-            if strong >= config.expand_min_strong_support
-                && (support.len() > best.1 || (support.len() == best.1 && strong > best.2))
-            {
-                best = (Some(component), support.len(), strong);
-            }
-        }
-    }
-    (best.0, best.1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn verification_policy_requires_descriptor_and_geometry_evidence() {
-        assert!(verification_metrics_accept(
-            3, 10.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(verification_metrics_accept(
-            5, 32.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(verification_metrics_accept(
-            4, 14.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(!verification_metrics_accept(
-            3, 10.0, 4.0, 6.0, 8.0, 0.24, 40.0
-        ));
-        assert!(!verification_metrics_accept(
-            3, 11.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(!verification_metrics_accept(
-            4, 17.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(!verification_metrics_accept(
-            4, 15.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-    }
-
-    #[test]
-    fn profile_witness_is_strong_and_bounded() {
-        assert!(verification_profile_metrics_accept(
-            5, 16.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(!verification_profile_metrics_accept(
-            4, 16.0, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-        assert!(!verification_profile_metrics_accept(
-            5, 16.01, 4.0, 6.0, 8.0, 0.25, 40.0
-        ));
-    }
 
     #[test]
     fn bounded_template_selection_keeps_supported_frames_first() {
@@ -804,11 +580,5 @@ mod tests {
             bound_template_indexes(vec![2, 0], vec![3, 1], 3),
             vec![0, 2, 3]
         );
-    }
-
-    #[test]
-    fn descriptor_rarity_decreases_with_frame_frequency() {
-        assert!(descriptor_rarity_weight(20, 0) > descriptor_rarity_weight(20, 4));
-        assert!(descriptor_rarity_weight(20, 4) > descriptor_rarity_weight(20, 19));
     }
 }

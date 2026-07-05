@@ -13,21 +13,22 @@ use clap::{Args, ValueEnum};
 
 use crate::stitch::StitchParams;
 use finger_bio_core::{
-    AnchorDescriptorSupport, DescriptorEvidence, DescriptorMode, EdgeAcceptanceConfig,
-    EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig,
-    ForegroundConfig, GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis,
-    RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind,
-    SimilarityTransform, SoftTopologyEvent, SoftTopologyKind, TopologyAnchorDescriptor,
-    TopologyAnchorKind, TopologyHypothesisStats, TopologyJunctionRejection,
-    TopologyJunctionRejectionReason, TopologyPatchEvidence, TopologyPolarity,
-    TopologyPromotionConfig, apply_combined_topology_promotion, apply_edge_acceptance,
-    average_hamming_distance, axial_angle_delta, connected_components,
+    AnchorDescriptorSupport, DescriptorEvidence, DescriptorMode, DescriptorRarity,
+    EdgeAcceptanceConfig, EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS,
+    Feature, FeatureConfig, ForegroundConfig, GrayImage, MatchConfig, MosaicEdge, PatchEvidence,
+    RansacHypothesis, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
+    RidgeTopologyKind, SimilarityTransform, SoftTopologyEvent, SoftTopologyKind,
+    TopologyAnchorDescriptor, TopologyAnchorKind, TopologyHypothesisStats,
+    TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPatchEvidence,
+    TopologyPolarity, TopologyPromotionConfig, VerificationPolicy,
+    apply_combined_topology_promotion, apply_edge_acceptance, average_hamming_distance,
+    axial_angle_delta, best_probe_pose_support, connected_components, descriptor_rarity_weight,
     endpoint_topology_transform_support, feature_spread, match_features, measure_descriptor_edge,
     measure_mosaic_edge, ransac_similarity, soft_topology_transform_support,
     topology_anchor_descriptors, topology_anchor_kind_name, topology_anchor_sample_position,
     topology_anchor_transform_support, topology_anchors_by_patch,
     topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
-    topology_weighted_support, transform_angle_error_degrees, transform_translation_error,
+    topology_weighted_support, verification_rarity_evidence,
 };
 
 mod coverage;
