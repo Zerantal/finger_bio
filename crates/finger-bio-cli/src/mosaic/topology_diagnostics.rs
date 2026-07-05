@@ -8,8 +8,8 @@ use finger_bio_core::{
 };
 
 use super::metrics::AUDIT_MIN_TRUTH_OVERLAP;
-use super::output::yes_no;
 use super::{AppResult, MosaicOptions, MosaicPatch, SimulationResult, TopologyPromotionDiagnostic};
+use crate::common::yes_no;
 
 pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyPatchEvidence<'_>> {
     patches

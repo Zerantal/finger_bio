@@ -5,12 +5,15 @@
     clippy::too_many_lines
 )]
 
-use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 
+use crate::common::AppResult;
+#[cfg(test)]
+use crate::common::shell_quote;
+pub(crate) use crate::common::{csv_escape, program_arguments_report, yes_no};
 use crate::stitch::StitchParams;
 use finger_bio_core::{
     AnchorDescriptorSupport, DescriptorEvidence, DescriptorMode, DescriptorRarity,
@@ -50,9 +53,6 @@ use output::*;
 use placement::*;
 pub use topology_eval::run_topology_eval_command;
 pub use verify::{FrameVerifyArgs, run_frame_verify_command};
-
-type AppError = Box<dyn Error + Send + Sync>;
-type AppResult<T> = Result<T, AppError>;
 
 const WIDTH: usize = FT9201_IMAGE_DIMENSIONS.width;
 const HEIGHT: usize = FT9201_IMAGE_DIMENSIONS.height;
@@ -526,46 +526,6 @@ fn frame_name(index: usize) -> String {
 
 fn frame_name_from_index(index: usize) -> String {
     format!("patch-{:03}", index + 1)
-}
-
-fn csv_escape(value: &str) -> String {
-    if value.contains([',', '"', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_owned()
-    }
-}
-
-fn yes_no(value: bool) -> &'static str {
-    if value { "yes" } else { "no" }
-}
-
-fn program_arguments_report() -> String {
-    let arguments: Vec<_> = std::env::args_os()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    let command = arguments
-        .iter()
-        .map(|argument| shell_quote(argument))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut report = format!("\ncommand: {command}\nprogram_arguments:\n");
-    for argument in arguments.iter().skip(1) {
-        report.push_str(&format!("- {}\n", shell_quote(argument)));
-    }
-    report
-}
-
-fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character))
-    {
-        value.to_owned()
-    } else {
-        format!("'{}'", value.replace('\'', "'\"'\"'"))
-    }
 }
 
 fn feature_grid_occupancy(

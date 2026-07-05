@@ -1,15 +1,12 @@
 //! Shared frame stitching pipeline for real and simulated patches.
 
-use std::error::Error;
 use std::fs;
 use std::path::Path;
 
+use crate::common::AppResult;
 use serde::{Deserialize, Serialize};
 
 use finger_bio_core::{EdgeAcceptanceConfig, EdgeMeasurementConfig, MatchConfig};
-
-type AppError = Box<dyn Error + Send + Sync>;
-type AppResult<T> = Result<T, AppError>;
 
 /// Configuration for the frame stitching pipeline.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -1,3 +1,4 @@
+mod common;
 mod frames;
 mod mosaic;
 mod stitch;

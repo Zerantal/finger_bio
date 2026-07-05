@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::common::{csv_escape, program_arguments_report, yes_no};
+
 pub(super) fn write_patch_corpus(output: &Path, result: &SimulationResult) -> AppResult<()> {
     let mut text =
         String::from("index,patch,identity,source_image,center_x,center_y,rotation_deg,raw_path\n");
@@ -226,46 +228,6 @@ pub(super) fn write_edges_csv(output: &Path, result: &SimulationResult) -> AppRe
     }
     fs::write(output.join("pairwise-matches.csv"), text)?;
     Ok(())
-}
-
-pub(super) fn csv_escape(value: &str) -> String {
-    if value.contains([',', '"', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_owned()
-    }
-}
-
-pub(super) fn yes_no(value: bool) -> &'static str {
-    if value { "yes" } else { "no" }
-}
-
-pub(super) fn program_arguments_report() -> String {
-    let arguments: Vec<_> = std::env::args_os()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    let command = arguments
-        .iter()
-        .map(|argument| shell_quote(argument))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut report = format!("\ncommand: {command}\nprogram_arguments:\n");
-    for argument in arguments.iter().skip(1) {
-        report.push_str(&format!("- {}\n", shell_quote(argument)));
-    }
-    report
-}
-
-pub(super) fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_@%+=:,./-".contains(character))
-    {
-        value.to_owned()
-    } else {
-        format!("'{}'", value.replace('\'', "'\"'\"'"))
-    }
 }
 
 pub(super) fn write_report(

@@ -8,10 +8,12 @@
     clippy::too_many_lines
 )]
 
-use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use crate::common::shell_quote;
+use crate::common::{AppResult, parse_seeds, safe_name};
 use finger_bio_core::{
     GrayImage, ImageDimensions, MosaicEdge, SimilarityTransform, connected_components,
     patch_overlap_ratio, transform_angle_error_degrees, transform_translation_error,
@@ -39,9 +41,6 @@ use sources::*;
 use topology_diagnostics::*;
 use types::*;
 pub use types::{MosaicBaselineCompareArgs, MosaicBatchArgs, MosaicBenchmarkArgs, MosaicSimArgs};
-
-type AppError = Box<dyn Error + Send + Sync>;
-type AppResult<T> = Result<T, AppError>;
 
 pub fn run_sim_command(arguments: &MosaicSimArgs) -> AppResult<()> {
     validate_options(&arguments.options)?;
@@ -222,28 +221,6 @@ fn validate_options(options: &MosaicOptions) -> AppResult<()> {
         return Err("rotation-max must be greater than rotation-min".into());
     }
     Ok(())
-}
-
-fn parse_seeds(value: &str) -> AppResult<Vec<u64>> {
-    value
-        .split(',')
-        .filter(|part| !part.trim().is_empty())
-        .map(|part| Ok(part.trim().parse()?))
-        .collect()
-}
-
-fn safe_name(value: &str) -> String {
-    let value: String = value
-        .chars()
-        .map(|character| {
-            if character.is_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    value.trim_matches('_').to_owned()
 }
 
 #[cfg(test)]
