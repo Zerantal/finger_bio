@@ -21,11 +21,11 @@ use super::output::{
 use super::sampling::{patch_to_source_transform, sample_patches};
 use super::sources::{choose_source, discover_sources, load_source};
 use super::topology_diagnostics::{
-    mosaic_topology_evidence, mosaic_topology_promotion_config,
-    write_topology_promotion_diagnostics_csv,
+    mosaic_topology_evidence, write_topology_promotion_diagnostics_csv,
 };
 use super::types::{MosaicOptions, MosaicPatch, SimulationResult};
 use super::visuals::write_feature_visualizations;
+use crate::topology_common::topology_promotion_config;
 
 pub(super) fn run_simulation(
     options: &MosaicOptions,
@@ -140,7 +140,7 @@ pub(super) fn run_simulation(
             &evidence,
             &mut edges,
             measurement,
-            mosaic_topology_promotion_config(),
+            topology_promotion_config(),
         );
     }
     let ground_truth: Vec<_> = patches

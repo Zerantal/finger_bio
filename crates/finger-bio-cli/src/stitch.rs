@@ -1,12 +1,30 @@
 //! Shared frame stitching pipeline for real and simulated patches.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::common::AppResult;
+use clap::Args;
 use serde::{Deserialize, Serialize};
 
 use finger_bio_core::{EdgeAcceptanceConfig, EdgeMeasurementConfig, MatchConfig};
+
+#[derive(Clone, Debug, Args)]
+pub struct DefaultStitchConfigArgs {
+    /// Optional path to write the default TOML. Prints to stdout when omitted.
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+pub fn run_default_config_command(arguments: &DefaultStitchConfigArgs) -> AppResult<()> {
+    if let Some(output) = &arguments.output {
+        fs::write(output, default_config_toml())?;
+        println!("wrote {}", output.display());
+    } else {
+        print!("{}", default_config_toml());
+    }
+    Ok(())
+}
 
 /// Configuration for the frame stitching pipeline.
 #[derive(Clone, Debug, Serialize, Deserialize)]

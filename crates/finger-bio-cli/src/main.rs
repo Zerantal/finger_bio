@@ -3,6 +3,7 @@ mod frames;
 mod image_output;
 mod mosaic;
 mod stitch;
+mod topology_common;
 
 use clap::{Parser, Subcommand};
 
@@ -34,6 +35,8 @@ enum Command {
     FrameVerify(frames::FrameVerifyArgs),
     /// Analyze real captured 64x80 frames as an enrollment coverage sequence.
     CoverageAnalyze(frames::CoverageAnalyzeArgs),
+    /// Print or write the default stitching parameter TOML.
+    DefaultStitchConfig(stitch::DefaultStitchConfigArgs),
 }
 
 fn main() {
@@ -48,6 +51,7 @@ fn main() {
         Command::TopologyEval(arguments) => frames::run_topology_eval_command(&arguments),
         Command::FrameVerify(arguments) => frames::run_frame_verify_command(&arguments),
         Command::CoverageAnalyze(arguments) => frames::run_coverage_analyze_command(&arguments),
+        Command::DefaultStitchConfig(arguments) => stitch::run_default_config_command(&arguments),
     };
     if let Err(error) = result {
         eprintln!("error: {error}");

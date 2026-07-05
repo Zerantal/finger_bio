@@ -19,6 +19,9 @@ pub(crate) use crate::common::{
 };
 use crate::common::{FrameFeatureOptions, frame_feature_config};
 use crate::stitch::StitchParams;
+pub(crate) use crate::topology_common::{
+    topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
+};
 use finger_bio_core::{
     AnchorDescriptorSupport, DescriptorEvidence, DescriptorRarity, EdgeAcceptanceConfig,
     EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig,
@@ -26,13 +29,12 @@ use finger_bio_core::{
     RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
     SoftTopologyEvent, SoftTopologyKind, TopologyAnchorDescriptor, TopologyAnchorKind,
     TopologyHypothesisStats, TopologyJunctionRejection, TopologyJunctionRejectionReason,
-    TopologyPatchEvidence, TopologyPolarity, TopologyPromotionConfig, VerificationPolicy,
-    apply_combined_topology_promotion, apply_edge_acceptance, average_hamming_distance,
-    axial_angle_delta, best_probe_pose_support, connected_components, descriptor_rarity_weight,
-    endpoint_topology_transform_support, feature_spread, match_features, measure_descriptor_edge,
-    measure_mosaic_edge, ransac_similarity, soft_topology_transform_support,
-    topology_anchor_descriptors, topology_anchor_kind_name, topology_anchor_sample_position,
-    topology_anchor_transform_support, topology_anchors_by_patch,
+    TopologyPatchEvidence, TopologyPolarity, VerificationPolicy, apply_combined_topology_promotion,
+    apply_edge_acceptance, average_hamming_distance, axial_angle_delta, best_probe_pose_support,
+    connected_components, descriptor_rarity_weight, endpoint_topology_transform_support,
+    feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
+    ransac_similarity, soft_topology_transform_support, topology_anchor_kind_name,
+    topology_anchor_sample_position, topology_anchor_transform_support,
     topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
     topology_weighted_support, verification_rarity_evidence,
 };
@@ -175,20 +177,16 @@ fn frame_topology_evidence(frames: &[FrameInput]) -> Vec<TopologyPatchEvidence<'
         .collect()
 }
 
-fn frame_topology_promotion_config() -> TopologyPromotionConfig {
-    TopologyPromotionConfig::default()
-}
-
 fn frame_topology_anchor_descriptors(frames: &[FrameInput]) -> Vec<TopologyAnchorDescriptor> {
     let evidence = frame_topology_evidence(frames);
-    topology_anchor_descriptors(&evidence, frame_topology_promotion_config())
+    topology_anchor_descriptors_for(&evidence)
 }
 
 fn frame_topology_anchors_by_frame(
     frames: &[FrameInput],
     descriptors: &[TopologyAnchorDescriptor],
 ) -> Vec<Vec<TopologyAnchorDescriptor>> {
-    topology_anchors_by_patch(frames.len(), descriptors)
+    topology_anchors_by_item(frames.len(), descriptors)
 }
 
 pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
@@ -318,7 +316,7 @@ fn write_frame_stitch(
             &evidence,
             &mut edges,
             measurement,
-            frame_topology_promotion_config(),
+            topology_promotion_config(),
         );
     }
     write_frame_acceptance_diagnostics(

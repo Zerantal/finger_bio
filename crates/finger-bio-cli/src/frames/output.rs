@@ -372,7 +372,7 @@ pub(super) fn write_frame_topology_pairwise_csv(
 ) -> AppResult<()> {
     let anchor_descriptors = frame_topology_anchor_descriptors(frames);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
-    let config = frame_topology_promotion_config();
+    let config = topology_promotion_config();
     let mut csv = String::from(
         "a,b,edge_accepted,topology_anchor_confirmed,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
     );
@@ -447,9 +447,9 @@ pub(super) fn write_frame_topology_comparison_report(
     edges: &[MosaicEdge],
 ) -> AppResult<()> {
     let evidence = frame_topology_evidence(frames);
-    let config = frame_topology_promotion_config();
-    let anchor_descriptors = topology_anchor_descriptors(&evidence, config);
-    let anchors_by_frame = topology_anchors_by_patch(frames.len(), &anchor_descriptors);
+    let config = topology_promotion_config();
+    let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
+    let anchors_by_frame = topology_anchors_by_item(frames.len(), &anchor_descriptors);
     let mut scored = edges
         .iter()
         .map(|edge| {

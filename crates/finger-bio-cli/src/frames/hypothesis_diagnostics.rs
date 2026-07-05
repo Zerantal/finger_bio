@@ -7,7 +7,7 @@ pub(super) fn write_frame_hypothesis_csv(
     matching: MatchConfig,
     measurement: EdgeMeasurementConfig,
 ) -> AppResult<()> {
-    let config = frame_topology_promotion_config();
+    let config = topology_promotion_config();
     let anchor_descriptors = frame_topology_anchor_descriptors(frames);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
     let mut ordered: Vec<_> = edges.iter().collect();
@@ -216,9 +216,9 @@ pub(super) fn write_frame_topology_hypothesis_summary_csv(
     measurement: EdgeMeasurementConfig,
 ) -> AppResult<()> {
     let evidence = frame_topology_evidence(frames);
-    let config = frame_topology_promotion_config();
-    let anchor_descriptors = topology_anchor_descriptors(&evidence, config);
-    let anchors_by_frame = topology_anchors_by_patch(frames.len(), &anchor_descriptors);
+    let config = topology_promotion_config();
+    let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
+    let anchors_by_frame = topology_anchors_by_item(frames.len(), &anchor_descriptors);
     let mut ordered: Vec<_> = edges.iter().collect();
     ordered.sort_by(|left, right| {
         right

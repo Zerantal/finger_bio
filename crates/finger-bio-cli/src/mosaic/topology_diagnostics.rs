@@ -2,14 +2,16 @@ use std::fs;
 use std::path::Path;
 
 use finger_bio_core::{
-    TopologyPatchEvidence, TopologyPromotionConfig, patch_overlap_ratio,
-    topology_anchor_descriptors, topology_anchors_by_patch, topology_hypothesis_stats,
+    TopologyPatchEvidence, patch_overlap_ratio, topology_hypothesis_stats,
     transform_angle_error_degrees, transform_translation_error,
 };
 
 use super::metrics::AUDIT_MIN_TRUTH_OVERLAP;
 use super::{AppResult, MosaicOptions, MosaicPatch, SimulationResult, TopologyPromotionDiagnostic};
 use crate::common::yes_no;
+use crate::topology_common::{
+    topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
+};
 
 pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyPatchEvidence<'_>> {
     patches
@@ -26,10 +28,6 @@ pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyP
             topology_coherence: &patch.topology_coherence,
         })
         .collect()
-}
-
-pub(super) fn mosaic_topology_promotion_config() -> TopologyPromotionConfig {
-    TopologyPromotionConfig::default()
 }
 
 pub(super) fn write_topology_promotion_diagnostics_csv(
@@ -90,9 +88,9 @@ pub(super) fn topology_promotion_diagnostics(
     seed: u64,
 ) -> Vec<TopologyPromotionDiagnostic> {
     let evidence = mosaic_topology_evidence(&result.patches);
-    let config = mosaic_topology_promotion_config();
-    let anchor_descriptors = topology_anchor_descriptors(&evidence, config);
-    let anchors_by_patch = topology_anchors_by_patch(result.patches.len(), &anchor_descriptors);
+    let config = topology_promotion_config();
+    let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
+    let anchors_by_patch = topology_anchors_by_item(result.patches.len(), &anchor_descriptors);
     let mut edges: Vec<_> = result
         .edges
         .iter()
