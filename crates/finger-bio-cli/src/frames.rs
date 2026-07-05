@@ -25,19 +25,19 @@ use finger_bio_core::{
     TopologyJunctionRejectionReason, TopologyPatchEvidence, TopologyPolarity,
     TopologyPromotionConfig, apply_combined_topology_promotion, apply_edge_acceptance,
     average_hamming_distance, axial_angle_delta, circular_direction_error, connected_components,
-    endpoint_topology_transform_support, extract_features, feature_spread, match_features,
-    measure_descriptor_edge, measure_mosaic_edge, ransac_similarity, topology_anchor_descriptors,
-    topology_anchor_kind_name, topology_anchor_sample_position, topology_anchor_transform_support,
-    topology_anchors_by_patch, topology_combined_weighted_support, topology_hypothesis_stats,
-    topology_transform_support, topology_weighted_support, transform_angle_error_degrees,
-    transform_translation_error,
+    endpoint_topology_transform_support, feature_spread, match_features, measure_descriptor_edge,
+    measure_mosaic_edge, ransac_similarity, topology_anchor_descriptors, topology_anchor_kind_name,
+    topology_anchor_sample_position, topology_anchor_transform_support, topology_anchors_by_patch,
+    topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
+    topology_weighted_support, transform_angle_error_degrees, transform_translation_error,
 };
 
+mod discovery;
 mod topology_eval;
 mod visuals;
 
+use discovery::*;
 pub use topology_eval::run_topology_eval_command;
-use visuals::*;
 
 type AppError = Box<dyn Error + Send + Sync>;
 type AppResult<T> = Result<T, AppError>;
@@ -222,30 +222,6 @@ pub struct CoverageAnalyzeArgs {
     target_pixels: usize,
     #[arg(long, default_value_t = 40)]
     min_spread95: usize,
-}
-
-#[derive(Clone)]
-struct FrameInput {
-    path: PathBuf,
-    raw: GrayImage,
-    normalized: GrayImage,
-    gabor: GrayImage,
-    topology_gabor: GrayImage,
-    foreground: GrayImage,
-    features: Vec<Feature>,
-    topology_binary: GrayImage,
-    topology_uncertainty: GrayImage,
-    topology_skeleton: GrayImage,
-    topology_junction_candidates: Vec<RidgeTopologyEvent>,
-    topology_junction_rejections: Vec<TopologyJunctionRejection>,
-    topology_trace_mask: GrayImage,
-    topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
-    topology_endpoints: Vec<RidgeTopologyEndpoint>,
-    topology_soft: Vec<SoftTopologyEvent>,
-    topology: Vec<RidgeTopologyEvent>,
-    topology_orientation: Vec<f64>,
-    topology_coherence: Vec<f64>,
-    foreground_coverage: f64,
 }
 
 fn frame_topology_evidence(frames: &[FrameInput]) -> Vec<TopologyPatchEvidence<'_>> {
@@ -1126,92 +1102,6 @@ fn resolve_output_dir(inputs: &[PathBuf], explicit: Option<&Path>) -> AppResult<
     Ok(PathBuf::from("captures/frame-stitch"))
 }
 
-fn discover_frame_paths(inputs: &[PathBuf]) -> AppResult<Vec<PathBuf>> {
-    if inputs.len() == 1 && inputs[0].is_dir() {
-        return discover_frames_in_dir(&inputs[0]);
-    }
-    let mut paths = Vec::new();
-    for input in inputs {
-        if input.is_dir() {
-            paths.extend(discover_frames_in_dir(input)?);
-        } else {
-            paths.push(input.clone());
-        }
-    }
-    paths.sort_unstable();
-    if paths.is_empty() {
-        return Err("no raw or PGM frames found".into());
-    }
-    Ok(paths)
-}
-
-fn discover_frames_in_dir(directory: &Path) -> AppResult<Vec<PathBuf>> {
-    for pattern in [
-        "sample-*.raw",
-        "frame-*.raw",
-        "*.raw",
-        "sample-*.pgm",
-        "frame-*.pgm",
-        "*.pgm",
-    ] {
-        let mut matches = glob_in_dir(directory, pattern)?;
-        if !matches.is_empty() {
-            matches.sort_unstable();
-            return Ok(matches);
-        }
-    }
-    Err(format!("no raw or PGM frames found in {}", directory.display()).into())
-}
-
-fn glob_in_dir(directory: &Path, pattern: &str) -> AppResult<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    let (prefix, suffix) = pattern
-        .split_once('*')
-        .ok_or_else(|| format!("unsupported glob pattern: {pattern}"))?;
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if name.starts_with(prefix) && name.ends_with(suffix) {
-            paths.push(path);
-        }
-    }
-    Ok(paths)
-}
-
-fn load_frames(paths: &[PathBuf], feature_config: FeatureConfig) -> AppResult<Vec<FrameInput>> {
-    paths
-        .iter()
-        .map(|path| {
-            let raw = GrayImage::load(path, FT9201_IMAGE_DIMENSIONS)?;
-            let extraction = extract_features(&raw, feature_config)?;
-            Ok(FrameInput {
-                path: path.clone(),
-                raw,
-                normalized: extraction.normalized,
-                gabor: extraction.gabor_masked,
-                topology_gabor: extraction.gabor,
-                foreground: extraction.foreground,
-                features: extraction.features,
-                topology_binary: extraction.topology_binary,
-                topology_uncertainty: extraction.topology_uncertainty,
-                topology_skeleton: extraction.topology_skeleton,
-                topology_junction_candidates: extraction.topology_junction_candidates,
-                topology_junction_rejections: extraction.topology_junction_rejections,
-                topology_trace_mask: extraction.topology_trace_mask,
-                topology_trace_junction_candidates: extraction.topology_trace_junction_candidates,
-                topology_endpoints: extraction.topology_endpoints,
-                topology_soft: extraction.topology_soft,
-                topology: extraction.topology,
-                topology_orientation: extraction.topology_orientation,
-                topology_coherence: extraction.topology_coherence,
-                foreground_coverage: extraction.foreground_coverage,
-            })
-        })
-        .collect()
-}
-
 fn write_frame_stitch(
     frames: &[FrameInput],
     output_dir: &Path,
@@ -1580,53 +1470,6 @@ fn write_coverage_csv(
         ));
     }
     fs::write(output_dir.join("coverage-placements.csv"), csv)?;
-    Ok(())
-}
-
-fn write_frame_patch_assets(
-    frames: &[FrameInput],
-    patch_dir: &Path,
-    preprocessed_dir: &Path,
-    descriptor_dir: &Path,
-) -> AppResult<()> {
-    let mut galleries = Vec::with_capacity(frames.len());
-    for (index, frame) in frames.iter().enumerate() {
-        let name = frame_name(index);
-        fs::write(patch_dir.join(format!("{name}.raw")), frame.raw.pixels())?;
-        frame.raw.save_pgm(patch_dir.join(format!("{name}.pgm")))?;
-        frame
-            .normalized
-            .save_pgm(preprocessed_dir.join(format!("{name}-normalized.pgm")))?;
-        frame
-            .gabor
-            .save_pgm(preprocessed_dir.join(format!("{name}-gabor.pgm")))?;
-        frame
-            .foreground
-            .save_pgm(preprocessed_dir.join(format!("{name}-foreground.pgm")))?;
-        galleries.push(write_frame_feature_visualizations(
-            frame,
-            &name,
-            descriptor_dir,
-        )?);
-    }
-    write_descriptor_index_markdown(descriptor_dir, &galleries)?;
-    write_descriptor_flow_markdown(descriptor_dir, &galleries)?;
-    Ok(())
-}
-
-fn write_frame_patch_corpus(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
-    let mut csv = String::from("index,patch,source_image,raw_path\n");
-    for (index, frame) in frames.iter().enumerate() {
-        let name = frame_name(index);
-        csv.push_str(&format!(
-            "{},{},{},{}\n",
-            index,
-            name,
-            csv_escape(&frame.path.display().to_string()),
-            csv_escape(&format!("patches/{name}.raw")),
-        ));
-    }
-    fs::write(output_dir.join("patch-corpus.csv"), csv)?;
     Ok(())
 }
 
@@ -4282,28 +4125,6 @@ fn coordinate_grid_occupancy(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn discover_frames_prefers_numbered_raw_frames() {
-        let tempdir =
-            std::env::temp_dir().join(format!("finger-bio-frames-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tempdir);
-        fs::create_dir_all(&tempdir).unwrap();
-        fs::write(tempdir.join("frame-002.raw"), vec![0; FRAME_PIXELS]).unwrap();
-        fs::write(tempdir.join("frame-001.raw"), vec![0; FRAME_PIXELS]).unwrap();
-        fs::write(tempdir.join("image.pgm"), b"P5\n64 80\n255\n").unwrap();
-
-        let paths = discover_frames_in_dir(&tempdir).unwrap();
-
-        assert_eq!(
-            paths
-                .iter()
-                .map(|path| path.file_name().unwrap().to_str().unwrap())
-                .collect::<Vec<_>>(),
-            vec!["frame-001.raw", "frame-002.raw"]
-        );
-        fs::remove_dir_all(tempdir).unwrap();
-    }
 
     #[test]
     fn frame_stats_reports_spread95() {
