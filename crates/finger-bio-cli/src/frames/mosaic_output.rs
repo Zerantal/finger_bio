@@ -5,6 +5,7 @@ use std::path::Path;
 
 use finger_bio_core::GrayImage;
 
+use super::coverage::Placement;
 use super::*;
 
 pub(super) fn rotate(image: &GrayImage, angle_degrees: f64) -> Vec<Option<u8>> {
