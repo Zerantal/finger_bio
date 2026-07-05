@@ -9,6 +9,7 @@ pub mod graph;
 pub mod image;
 pub mod matching;
 pub mod preprocess;
+pub mod topology_match;
 
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
@@ -33,6 +34,20 @@ pub use matching::{
 pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,
     apply_confidence, foreground_confidence, ridge_foreground_confidence,
+};
+pub use topology_match::{
+    AnchorDescriptorMatch, AnchorDescriptorSupport, EndpointTopologyMatch, EndpointTopologySupport,
+    RidgeFlowCell, TopologyAnchorDescriptor, TopologyAnchorKind, TopologyEventSupport,
+    TopologyHypothesisStats, TopologyPatchEvidence, TopologyPromotionCandidate,
+    TopologyPromotionConfig, apply_combined_topology_promotion, apply_topology_promotion_candidate,
+    average_hamming_distance, average_spectral_distance,
+    best_combined_topology_promotion_candidate, circular_direction_error,
+    combined_topology_promotion_candidate_gate, combined_topology_promotion_descriptor_gate,
+    combined_topology_support_promotes, direction_set_error, endpoint_topology_transform_support,
+    topology_anchor_descriptors, topology_anchor_kind_name, topology_anchor_sample_position,
+    topology_anchor_transform_support, topology_anchors_by_patch,
+    topology_combined_weighted_support, topology_event_anchor, topology_gap_lengths_compatible,
+    topology_hypothesis_stats, topology_transform_support, topology_weighted_support,
 };
 
 /// Dimensions of an 8-bit grayscale fingerprint image.
