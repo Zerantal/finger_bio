@@ -8,6 +8,7 @@ pub mod features;
 pub mod graph;
 pub mod image;
 pub mod matching;
+pub mod placement;
 pub mod preprocess;
 pub mod topology_match;
 
@@ -30,6 +31,11 @@ pub use matching::{
     feature_spread, image_overlap_ncc, image_overlap_ncc_masked, match_features,
     neighbor_consistency, patch_overlap_ratio, ransac_similarity, spectral_distance,
     transform_residuals,
+};
+pub use placement::{
+    ExpansionPrediction, PoseLayoutConfig, best_prediction_cluster, build_mosaic_poses,
+    cluster_failure_reasons, cluster_score, edge_failure_reasons, mean_prediction_pose,
+    mosaic_component_map, predicted_outside_pose,
 };
 pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,
