@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::*;
 
 pub(super) fn discover_sources(inputs: &[PathBuf]) -> AppResult<Vec<SourceImage>> {
