@@ -6,11 +6,13 @@ use crate::image_output::{gray_to_rgb, save_rgb_png};
 use super::*;
 
 mod annotations;
+mod descriptors;
 mod drawing;
 mod flow;
 mod markdown;
 
 use annotations::*;
+use descriptors::descriptor_gallery_tiles;
 use drawing::*;
 use flow::write_frame_flow_png;
 pub(super) use markdown::{write_descriptor_flow_markdown, write_descriptor_index_markdown};
@@ -216,54 +218,7 @@ pub(super) fn write_frame_feature_visualizations(
     if frame.features.is_empty() {
         return write_frame_gallery_assets(output, name, &tiles);
     }
-    let features = &frame.features[..frame.features.len().min(32)];
-    let columns = features.len().clamp(1, 8);
-    let rows = features.len().div_ceil(columns);
-    let gap = 2;
-    let bit_side = 16;
-    let bit_width = columns * bit_side + (columns - 1) * gap;
-    let bit_height = rows * bit_side + (rows - 1) * gap;
-    let mut bit_sheet_color = vec![128; bit_width * bit_height * 3];
-    let spectral_width = 20;
-    let spectral_height = 20;
-    let sheet_width = columns * spectral_width + (columns - 1) * gap;
-    let sheet_height = rows * spectral_height + (rows - 1) * gap;
-    let mut spectral_sheet_color = vec![128; sheet_width * sheet_height * 3];
-    for (index, feature) in features.iter().enumerate() {
-        let column = index % columns;
-        let row = index / columns;
-        paste_rgb_tile(
-            &mut bit_sheet_color,
-            bit_width,
-            bit_side,
-            bit_side,
-            &descriptor_bits_rgb(feature, bit_side),
-            column * (bit_side + gap),
-            row * (bit_side + gap),
-        );
-        let spectral = spectral_tile(feature);
-        paste_rgb_tile(
-            &mut spectral_sheet_color,
-            sheet_width,
-            spectral_width,
-            spectral_height,
-            &colorize_spectral_tile(&spectral),
-            column * (spectral_width + gap),
-            row * (spectral_height + gap),
-        );
-    }
-    tiles.push(gallery_tile_from_rgb(
-        "Descriptor bits",
-        bit_width,
-        bit_height,
-        bit_sheet_color,
-    ));
-    tiles.push(gallery_tile_from_rgb(
-        "Spectral descriptors",
-        sheet_width,
-        sheet_height,
-        spectral_sheet_color,
-    ));
+    tiles.extend(descriptor_gallery_tiles(&frame.features));
     write_frame_gallery_assets(output, name, &tiles)
 }
 
@@ -723,86 +678,6 @@ fn draw_mask_overlay_color(image: &GrayImage, mask: &GrayImage, color: [u8; 3]) 
     pixels
 }
 
-fn descriptor_bits_rgb(feature: &Feature, side: usize) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(side * side * 3);
-    for index in 0..side * side {
-        let color = if index >= feature.descriptor.bit_len() {
-            [128, 128, 128]
-        } else if feature.descriptor.bytes()[index / 8] & (1 << (7 - index % 8)) != 0 {
-            [245, 158, 11]
-        } else {
-            [37, 99, 235]
-        };
-        pixels.extend(color);
-    }
-    pixels
-}
-
-fn spectral_tile(feature: &Feature) -> Vec<u8> {
-    let mut grid = [0.0; 25];
-    let mut spectral_index = 0;
-    for y in 0..5 {
-        for x in 0..5 {
-            if x != 0 || y != 0 {
-                if let Some(value) = feature.spectral.get(spectral_index) {
-                    grid[y * 5 + x] = *value;
-                }
-                spectral_index += 1;
-            }
-        }
-    }
-    scale_grid(&grid, 5, 5, 4)
-}
-
-fn scale_grid(values: &[f64], width: usize, height: usize, scale: usize) -> Vec<u8> {
-    let minimum = values.iter().copied().reduce(f64::min).unwrap_or(0.0);
-    let maximum = values.iter().copied().reduce(f64::max).unwrap_or(1.0);
-    let span = if maximum > minimum {
-        maximum - minimum
-    } else {
-        1.0
-    };
-    let output_width = width * scale;
-    let mut output = vec![128; output_width * height * scale];
-    for y in 0..height {
-        for x in 0..width {
-            let value = clamp_visual((values[y * width + x] - minimum) * 255.0 / span);
-            for output_y in 0..scale {
-                for output_x in 0..scale {
-                    output[(y * scale + output_y) * output_width + x * scale + output_x] = value;
-                }
-            }
-        }
-    }
-    output
-}
-
-fn colorize_spectral_tile(tile: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(tile.len() * 3);
-    for value in tile {
-        output.extend(viridis_like(*value));
-    }
-    output
-}
-
-fn viridis_like(value: u8) -> [u8; 3] {
-    let value = f64::from(value) / 255.0;
-    let (start, end, fraction) = if value <= 0.5 {
-        ([68.0, 1.0, 84.0], [33.0, 145.0, 140.0], value * 2.0)
-    } else {
-        (
-            [33.0, 145.0, 140.0],
-            [253.0, 231.0, 37.0],
-            (value - 0.5) * 2.0,
-        )
-    };
-    [
-        (start[0] + (end[0] - start[0]) * fraction + 0.5) as u8,
-        (start[1] + (end[1] - start[1]) * fraction + 0.5) as u8,
-        (start[2] + (end[2] - start[2]) * fraction + 0.5) as u8,
-    ]
-}
-
 fn topology_evidence_rgb(hard_ridge: &GrayImage, uncertainty: &GrayImage) -> Vec<u8> {
     hard_ridge
         .pixels()
@@ -819,16 +694,6 @@ fn topology_evidence_rgb(hard_ridge: &GrayImage, uncertainty: &GrayImage) -> Vec
             [value, value, value]
         })
         .collect()
-}
-
-fn clamp_visual(value: f64) -> u8 {
-    if value <= 0.0 {
-        0
-    } else if value >= 255.0 {
-        255
-    } else {
-        (value + 0.5) as u8
-    }
 }
 
 fn gallery_tile_slug(caption: &str) -> String {
