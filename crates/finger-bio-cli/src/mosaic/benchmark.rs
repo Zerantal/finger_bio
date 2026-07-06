@@ -460,55 +460,79 @@ fn benchmark_gate_results(
 }
 
 fn read_benchmark_summary(path: &Path) -> AppResult<Vec<BenchmarkSummaryRecord>> {
-    let contents = fs::read_to_string(path)?;
-    let mut lines = contents.lines().filter(|line| !line.trim().is_empty());
-    let header = lines
-        .next()
-        .ok_or_else(|| format!("empty benchmark summary: {}", path.display()))?;
-    let headers = split_csv_line(header);
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_path(path)?;
+    let headers = reader.headers()?.clone();
     let mut records = Vec::new();
-    for (line_index, line) in lines.enumerate() {
-        let fields = split_csv_line(line);
+    for (record_index, record) in reader.records().enumerate() {
+        let record = record?;
+        if record.iter().all(str::is_empty) {
+            continue;
+        }
         records.push(BenchmarkSummaryRecord {
-            case_name: csv_field(path, line_index + 2, &headers, &fields, "case")?.to_owned(),
-            identity: csv_field(path, line_index + 2, &headers, &fields, "identity")?.to_owned(),
-            seed: csv_field(path, line_index + 2, &headers, &fields, "seed")?.parse()?,
-            run_id: csv_field(path, line_index + 2, &headers, &fields, "run_id")?.to_owned(),
-            graph_signature: csv_field(path, line_index + 2, &headers, &fields, "graph_signature")?
+            case_name: benchmark_summary_field(path, record_index, &headers, &record, "case")?
                 .to_owned(),
-            bad_accepted_edges: csv_field(
+            identity: benchmark_summary_field(path, record_index, &headers, &record, "identity")?
+                .to_owned(),
+            seed: benchmark_summary_field(path, record_index, &headers, &record, "seed")?
+                .parse()?,
+            run_id: benchmark_summary_field(path, record_index, &headers, &record, "run_id")?
+                .to_owned(),
+            graph_signature: benchmark_summary_field(
                 path,
-                line_index + 2,
+                record_index,
                 &headers,
-                &fields,
+                &record,
+                "graph_signature",
+            )?
+            .to_owned(),
+            bad_accepted_edges: benchmark_summary_field(
+                path,
+                record_index,
+                &headers,
+                &record,
                 "bad_accepted_edges",
             )?
             .parse()?,
-            edge_precision: csv_field(path, line_index + 2, &headers, &fields, "edge_precision")?
-                .parse()?,
-            edge_recall: csv_field(path, line_index + 2, &headers, &fields, "edge_recall")?
-                .parse()?,
-            recoverable_component_recall: csv_field(
+            edge_precision: benchmark_summary_field(
                 path,
-                line_index + 2,
+                record_index,
                 &headers,
-                &fields,
+                &record,
+                "edge_precision",
+            )?
+            .parse()?,
+            edge_recall: benchmark_summary_field(
+                path,
+                record_index,
+                &headers,
+                &record,
+                "edge_recall",
+            )?
+            .parse()?,
+            recoverable_component_recall: benchmark_summary_field(
+                path,
+                record_index,
+                &headers,
+                &record,
                 "recoverable_component_recall",
             )?
             .parse()?,
-            reconstruction_iou: csv_field(
+            reconstruction_iou: benchmark_summary_field(
                 path,
-                line_index + 2,
+                record_index,
                 &headers,
-                &fields,
+                &record,
                 "reconstruction_iou",
             )?
             .parse()?,
-            qualified_patch_recall: csv_field(
+            qualified_patch_recall: benchmark_summary_field(
                 path,
-                line_index + 2,
+                record_index,
                 &headers,
-                &fields,
+                &record,
                 "qualified_patch_recall",
             )?
             .parse()?,
@@ -517,48 +541,25 @@ fn read_benchmark_summary(path: &Path) -> AppResult<Vec<BenchmarkSummaryRecord>>
     Ok(records)
 }
 
-fn csv_field<'a>(
+fn benchmark_summary_field<'a>(
     path: &Path,
-    line_number: usize,
-    headers: &[String],
-    fields: &'a [String],
+    record_index: usize,
+    headers: &csv::StringRecord,
+    record: &'a csv::StringRecord,
     name: &str,
 ) -> AppResult<&'a str> {
     let index = headers
         .iter()
         .position(|header| header == name)
         .ok_or_else(|| format!("{} missing required column {name:?}", path.display()))?;
-    fields.get(index).map(String::as_str).ok_or_else(|| {
+    record.get(index).ok_or_else(|| {
         format!(
             "{}:{} missing value for required column {name:?}",
             path.display(),
-            line_number
+            record_index + 2
         )
         .into()
     })
-}
-
-fn split_csv_line(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut chars = line.chars().peekable();
-    let mut quoted = false;
-    while let Some(character) = chars.next() {
-        match character {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                field.push('"');
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => {
-                fields.push(field.trim().to_owned());
-                field.clear();
-            }
-            _ => field.push(character),
-        }
-    }
-    fields.push(field.trim().to_owned());
-    fields
 }
 
 fn compare_benchmark_summaries(

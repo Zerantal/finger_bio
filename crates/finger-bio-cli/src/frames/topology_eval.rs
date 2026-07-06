@@ -106,91 +106,106 @@ pub fn run_topology_eval_command(arguments: &TopologyEvalArgs) -> AppResult<()> 
 }
 
 fn read_topology_expectations(path: &Path) -> AppResult<Vec<TopologyExpectation>> {
-    let contents = fs::read_to_string(path)?;
+    let mut reader = csv::ReaderBuilder::new()
+        .comment(Some(b'#'))
+        .flexible(true)
+        .has_headers(false)
+        .trim(csv::Trim::All)
+        .from_path(path)?;
     let mut expectations = Vec::new();
-    for (line_index, raw_line) in contents.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for (record_index, record) in reader.records().enumerate() {
+        let record = record?;
+        if record.iter().all(str::is_empty) {
             continue;
         }
-        if line_index == 0 && line.starts_with("case_id,") {
+        if expectations.is_empty()
+            && record
+                .get(0)
+                .is_some_and(|field| field.eq_ignore_ascii_case("case_id"))
+        {
             continue;
         }
-        let fields = split_simple_csv_line(line);
-        if fields.len() < 7 {
+        if record.len() < 7 {
             return Err(format!(
                 "{}:{} expected at least 7 CSV fields, got {}",
                 path.display(),
-                line_index + 1,
-                fields.len()
+                record_index + 1,
+                record.len()
             )
             .into());
         }
         expectations.push(TopologyExpectation {
-            case_id: fields[0].clone(),
-            frame: fields[1].clone(),
-            kind: parse_topology_kind(&fields[2]).map_err(|message| {
-                format!(
-                    "{}:{} invalid kind: {message}",
-                    path.display(),
-                    line_index + 1
-                )
-            })?,
-            x: fields[3].parse().map_err(|error| {
-                format!(
-                    "{}:{} invalid x coordinate: {error}",
-                    path.display(),
-                    line_index + 1
-                )
-            })?,
-            y: fields[4].parse().map_err(|error| {
-                format!(
-                    "{}:{} invalid y coordinate: {error}",
-                    path.display(),
-                    line_index + 1
-                )
-            })?,
-            tolerance: fields[5].parse().map_err(|error| {
-                format!(
-                    "{}:{} invalid tolerance: {error}",
-                    path.display(),
-                    line_index + 1
-                )
-            })?,
-            expected: parse_topology_expected_status(&fields[6]).map_err(|message| {
+            case_id: topology_expectation_field(path, record_index, &record, 0)?.to_owned(),
+            frame: topology_expectation_field(path, record_index, &record, 1)?.to_owned(),
+            kind: parse_topology_kind(topology_expectation_field(path, record_index, &record, 2)?)
+                .map_err(|message| {
+                    format!(
+                        "{}:{} invalid kind: {message}",
+                        path.display(),
+                        record_index + 1
+                    )
+                })?,
+            x: topology_expectation_field(path, record_index, &record, 3)?
+                .parse()
+                .map_err(|error| {
+                    format!(
+                        "{}:{} invalid x coordinate: {error}",
+                        path.display(),
+                        record_index + 1
+                    )
+                })?,
+            y: topology_expectation_field(path, record_index, &record, 4)?
+                .parse()
+                .map_err(|error| {
+                    format!(
+                        "{}:{} invalid y coordinate: {error}",
+                        path.display(),
+                        record_index + 1
+                    )
+                })?,
+            tolerance: topology_expectation_field(path, record_index, &record, 5)?
+                .parse()
+                .map_err(|error| {
+                    format!(
+                        "{}:{} invalid tolerance: {error}",
+                        path.display(),
+                        record_index + 1
+                    )
+                })?,
+            expected: parse_topology_expected_status(topology_expectation_field(
+                path,
+                record_index,
+                &record,
+                6,
+            )?)
+            .map_err(|message| {
                 format!(
                     "{}:{} invalid expected status: {message}",
                     path.display(),
-                    line_index + 1
+                    record_index + 1
                 )
             })?,
-            notes: fields.get(7).cloned().unwrap_or_default(),
+            notes: record.get(7).unwrap_or_default().to_owned(),
         });
     }
     Ok(expectations)
 }
 
-fn split_simple_csv_line(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut chars = line.chars().peekable();
-    let mut quoted = false;
-    while let Some(character) = chars.next() {
-        match character {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                field.push('"');
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => {
-                fields.push(field.trim().to_owned());
-                field.clear();
-            }
-            _ => field.push(character),
-        }
-    }
-    fields.push(field.trim().to_owned());
-    fields
+fn topology_expectation_field<'a>(
+    path: &Path,
+    record_index: usize,
+    record: &'a csv::StringRecord,
+    index: usize,
+) -> AppResult<&'a str> {
+    record.get(index).ok_or_else(|| {
+        format!(
+            "{}:{} missing required field {}",
+            path.display(),
+            record_index + 1,
+            index + 1
+        )
+        .into()
+    })
 }
 
 fn parse_topology_kind(value: &str) -> Result<RidgeTopologyKind, String> {
