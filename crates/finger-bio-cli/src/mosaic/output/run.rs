@@ -4,22 +4,30 @@ pub(in crate::mosaic) fn write_patch_corpus(
     output: &Path,
     result: &SimulationResult,
 ) -> AppResult<()> {
-    let mut text =
-        String::from("index,patch,identity,source_image,center_x,center_y,rotation_deg,raw_path\n");
+    let mut writer = ::csv::Writer::from_path(output.join("patch-corpus.csv"))?;
+    writer.write_record([
+        "index",
+        "patch",
+        "identity",
+        "source_image",
+        "center_x",
+        "center_y",
+        "rotation_deg",
+        "raw_path",
+    ])?;
     for patch in &result.patches {
-        text.push_str(&format!(
-            "{},{},{},{},{:.17},{:.17},{:.17},{}\n",
-            patch.raw.index,
-            patch.raw.name,
-            csv_escape(&patch.raw.identity),
-            csv_escape(&patch.raw.source_path.display().to_string()),
-            patch.raw.center_x,
-            patch.raw.center_y,
-            patch.raw.rotation_degrees,
-            csv_escape(&format!("patches/{}.raw", patch.raw.name)),
-        ));
+        writer.write_record([
+            patch.raw.index.to_string(),
+            patch.raw.name.clone(),
+            patch.raw.identity.clone(),
+            patch.raw.source_path.display().to_string(),
+            format!("{:.17}", patch.raw.center_x),
+            format!("{:.17}", patch.raw.center_y),
+            format!("{:.17}", patch.raw.rotation_degrees),
+            format!("patches/{}.raw", patch.raw.name),
+        ])?;
     }
-    fs::write(output.join("patch-corpus.csv"), text)?;
+    writer.flush()?;
     Ok(())
 }
 

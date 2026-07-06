@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use finger_bio_core::{
@@ -36,46 +35,76 @@ pub(super) fn write_topology_promotion_diagnostics_csv(
     options: &MosaicOptions,
 ) -> AppResult<()> {
     let rows = topology_promotion_diagnostics(result, options, "", "", "", 0);
-    let mut text = String::from(
-        "a,b,correct,truth_overlap_ratio,gt_angle_error_deg,gt_translation_error,inliers,avg_hamming,avg_spectral,residual_rms,inlier_spread,orientation_rms_deg,pair_distance_rms,estimated_overlap_ratio,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,anchor_descriptor_matches,anchor_descriptor_weighted_support\n",
-    );
+    let mut writer = csv::Writer::from_path(output.join("topology-promotions.csv"))?;
+    writer.write_record([
+        "a",
+        "b",
+        "correct",
+        "truth_overlap_ratio",
+        "gt_angle_error_deg",
+        "gt_translation_error",
+        "inliers",
+        "avg_hamming",
+        "avg_spectral",
+        "residual_rms",
+        "inlier_spread",
+        "orientation_rms_deg",
+        "pair_distance_rms",
+        "estimated_overlap_ratio",
+        "neighbor_consistency",
+        "neighbor_hits",
+        "neighbor_total",
+        "geometry_score",
+        "score",
+        "angle_deg",
+        "tx",
+        "ty",
+        "topology_support",
+        "topology_weighted_support",
+        "topology_combined_weighted_support",
+        "ending_support",
+        "bifurcation_support",
+        "gap_support",
+        "ordinary_endpoint_support",
+        "anchor_descriptor_matches",
+        "anchor_descriptor_weighted_support",
+    ])?;
     for row in rows {
-        text.push_str(&format!(
-            "{},{},{},{:.4},{:.2},{:.2},{},{:.2},{:.4},{:.2},{:.2},{:.2},{:.2},{:.4},{:.4},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{},{},{:.4},{},{},{},{},{},{:.4}\n",
+        writer.write_record([
             row.a,
             row.b,
-            yes_no(row.correct),
-            row.truth_overlap_ratio,
-            row.gt_angle_error_degrees,
-            row.gt_translation_error,
-            row.inliers,
-            row.average_hamming,
-            row.average_spectral,
-            row.residual_rms,
-            row.inlier_spread,
-            row.orientation_rms_degrees,
-            row.pair_distance_rms,
-            row.estimated_overlap_ratio,
-            row.neighbor_consistency,
-            row.neighbor_hits,
-            row.neighbor_total,
-            row.geometry_score,
-            row.score,
-            row.angle_degrees,
-            row.tx,
-            row.ty,
-            row.topology_support,
-            row.topology_weighted_support,
-            row.topology_combined_weighted_support,
-            row.ending_support,
-            row.bifurcation_support,
-            row.gap_support,
-            row.ordinary_endpoint_support,
-            row.anchor_descriptor_matches,
-            row.anchor_descriptor_weighted_support,
-        ));
+            yes_no(row.correct).to_owned(),
+            format!("{:.4}", row.truth_overlap_ratio),
+            format!("{:.2}", row.gt_angle_error_degrees),
+            format!("{:.2}", row.gt_translation_error),
+            row.inliers.to_string(),
+            format!("{:.2}", row.average_hamming),
+            format!("{:.4}", row.average_spectral),
+            format!("{:.2}", row.residual_rms),
+            format!("{:.2}", row.inlier_spread),
+            format!("{:.2}", row.orientation_rms_degrees),
+            format!("{:.2}", row.pair_distance_rms),
+            format!("{:.4}", row.estimated_overlap_ratio),
+            format!("{:.4}", row.neighbor_consistency),
+            row.neighbor_hits.to_string(),
+            row.neighbor_total.to_string(),
+            format!("{:.2}", row.geometry_score),
+            format!("{:.2}", row.score),
+            format!("{:.2}", row.angle_degrees),
+            format!("{:.2}", row.tx),
+            format!("{:.2}", row.ty),
+            row.topology_support.to_string(),
+            row.topology_weighted_support.to_string(),
+            format!("{:.4}", row.topology_combined_weighted_support),
+            row.ending_support.to_string(),
+            row.bifurcation_support.to_string(),
+            row.gap_support.to_string(),
+            row.ordinary_endpoint_support.to_string(),
+            row.anchor_descriptor_matches.to_string(),
+            format!("{:.4}", row.anchor_descriptor_weighted_support),
+        ])?;
     }
-    fs::write(output.join("topology-promotions.csv"), text)?;
+    writer.flush()?;
     Ok(())
 }
 

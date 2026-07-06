@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::common::{csv_escape, program_arguments_report, yes_no};
+use crate::common::{program_arguments_report, yes_no};
 
 mod baseline;
 mod batch;
