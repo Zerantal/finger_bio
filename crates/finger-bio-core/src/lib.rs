@@ -7,6 +7,7 @@
 pub mod features;
 pub mod graph;
 pub mod image;
+pub mod image_sampling;
 pub mod matching;
 pub mod placement;
 pub mod preprocess;
@@ -26,6 +27,10 @@ pub use graph::{
     transform_translation_error,
 };
 pub use image::{GrayImage, ImageError};
+pub use image_sampling::{
+    clamp_u8, sample_bilinear_checked, sample_bilinear_clamped, sample_bilinear_or,
+    sample_bilinear_u8_checked,
+};
 pub use matching::{
     FeatureMatch, MatchConfig, NeighborConsistency, OverlapCorrelation, RansacHypothesis,
     RansacResult, SimilarityTransform, angle_diff, axial_angle_delta, edge_geometry_score,

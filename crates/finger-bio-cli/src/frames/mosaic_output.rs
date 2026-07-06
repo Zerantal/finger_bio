@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use finger_bio_core::GrayImage;
+use finger_bio_core::{GrayImage, sample_bilinear_u8_checked};
 
 use super::coverage::Placement;
 use super::*;
@@ -61,7 +61,7 @@ fn rotate_scaled_bilinear(image: &GrayImage, angle_degrees: f64, scale: usize) -
             let xx = scaled_output_coordinate(x, scale) - cx;
             let sx = cosine * xx + sine * yy + cx;
             let sy = -sine * xx + cosine * yy + cy;
-            output[y * out_width + x] = bilinear_sample(image, sx, sy);
+            output[y * out_width + x] = sample_bilinear_u8_checked(image, sx, sy);
         }
     }
     output
@@ -83,27 +83,6 @@ fn scale_image_nearest(image: &GrayImage, scale: usize) -> Vec<Option<u8>> {
 
 fn scaled_output_coordinate(value: usize, scale: usize) -> f64 {
     (value as f64 + 0.5) / scale as f64 - 0.5
-}
-
-fn bilinear_sample(image: &GrayImage, x: f64, y: f64) -> Option<u8> {
-    if !(0.0..=(image.width() - 1) as f64).contains(&x)
-        || !(0.0..=(image.height() - 1) as f64).contains(&y)
-    {
-        return None;
-    }
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(image.width() - 1);
-    let y1 = (y0 + 1).min(image.height() - 1);
-    let wx = x - x0 as f64;
-    let wy = y - y0 as f64;
-    let top_left = f64::from(image.pixels()[y0 * image.width() + x0]);
-    let top_right = f64::from(image.pixels()[y0 * image.width() + x1]);
-    let bottom_left = f64::from(image.pixels()[y1 * image.width() + x0]);
-    let bottom_right = f64::from(image.pixels()[y1 * image.width() + x1]);
-    let top = top_left.mul_add(1.0 - wx, top_right * wx);
-    let bottom = bottom_left.mul_add(1.0 - wx, bottom_right * wx);
-    Some(top.mul_add(1.0 - wy, bottom * wy).round().clamp(0.0, 255.0) as u8)
 }
 
 pub(super) fn contact_sheet(

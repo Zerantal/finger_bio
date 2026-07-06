@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
-use crate::{Feature, GrayImage};
+use crate::{Feature, GrayImage, sample_bilinear_checked};
 
 /// Rigid two-dimensional transform from one patch coordinate system to another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -594,7 +594,7 @@ pub fn image_overlap_ncc(
                 continue;
             }
             first_values.push(f64::from(first.pixels()[y * first.width() + x]));
-            second_values.push(sample_bilinear(second, mapped_x, mapped_y));
+            second_values.push(sample_bilinear_checked(second, mapped_x, mapped_y).unwrap_or(0.0));
         }
     }
     let pixels = first_values.len();
@@ -656,14 +656,16 @@ pub fn image_overlap_ncc_masked(
             }
             let first_confidence =
                 f64::from(first_foreground.pixels()[y * first.width() + x]) / 255.0;
-            let second_confidence = sample_bilinear(second_foreground, mapped_x, mapped_y) / 255.0;
+            let second_confidence = sample_bilinear_checked(second_foreground, mapped_x, mapped_y)
+                .unwrap_or(0.0)
+                / 255.0;
             let weight = first_confidence.min(second_confidence);
             if weight < 0.1 {
                 continue;
             }
             samples.push((
                 f64::from(first.pixels()[y * first.width() + x]),
-                sample_bilinear(second, mapped_x, mapped_y),
+                sample_bilinear_checked(second, mapped_x, mapped_y).unwrap_or(0.0),
                 weight,
             ));
         }
@@ -702,20 +704,6 @@ pub fn image_overlap_ncc_masked(
         },
         pixels,
     }
-}
-
-fn sample_bilinear(image: &GrayImage, x: f64, y: f64) -> f64 {
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(image.width() - 1);
-    let y1 = (y0 + 1).min(image.height() - 1);
-    let fraction_x = x - x0 as f64;
-    let fraction_y = y - y0 as f64;
-    let top = f64::from(image.pixels()[y0 * image.width() + x0]) * (1.0 - fraction_x)
-        + f64::from(image.pixels()[y0 * image.width() + x1]) * fraction_x;
-    let bottom = f64::from(image.pixels()[y1 * image.width() + x0]) * (1.0 - fraction_x)
-        + f64::from(image.pixels()[y1 * image.width() + x1]) * fraction_x;
-    top * (1.0 - fraction_y) + bottom * fraction_y
 }
 
 #[must_use]

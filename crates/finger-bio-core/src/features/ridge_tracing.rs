@@ -1,12 +1,10 @@
 use std::f64::consts::PI;
 
-use crate::GrayImage;
-
-use super::descriptors::sample_bilinear;
 use super::skeleton::{
     binary_transition_count, neighbor_ring_at, skeletonize_binary, topology_branch_directions,
 };
 use super::{axial_angle_delta, directional_angle_error, wrap_angle};
+use crate::{GrayImage, sample_bilinear_or};
 
 pub(super) fn trace_ridges(
     gabor: &GrayImage,
@@ -104,11 +102,11 @@ fn ridge_seed_candidate(gabor: &GrayImage, angle: f64, x: usize, y: usize) -> bo
 }
 
 fn ridge_center_contrast(gabor: &GrayImage, angle: f64, x: f64, y: f64) -> f64 {
-    let center = sample_bilinear(gabor, x, y);
+    let center = sample_bilinear_or(gabor, x, y, 128.0);
     let normal_dx = -angle.sin();
     let normal_dy = angle.cos();
-    let left = sample_bilinear(gabor, x + normal_dx * 2.0, y + normal_dy * 2.0);
-    let right = sample_bilinear(gabor, x - normal_dx * 2.0, y - normal_dy * 2.0);
+    let left = sample_bilinear_or(gabor, x + normal_dx * 2.0, y + normal_dy * 2.0, 128.0);
+    let right = sample_bilinear_or(gabor, x - normal_dx * 2.0, y - normal_dy * 2.0, 128.0);
     (0.5 * (left + right) - center).max(0.0)
 }
 

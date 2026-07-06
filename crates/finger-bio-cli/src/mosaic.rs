@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use crate::common::shell_quote;
 use crate::common::{AppResult, parse_seeds, safe_name};
 use finger_bio_core::{
-    GrayImage, ImageDimensions, MosaicEdge, SimilarityTransform, connected_components,
-    patch_overlap_ratio, transform_angle_error_degrees, transform_translation_error,
+    GrayImage, ImageDimensions, MosaicEdge, SimilarityTransform, clamp_u8, connected_components,
+    patch_overlap_ratio, sample_bilinear_or, transform_angle_error_degrees,
+    transform_translation_error,
 };
 use rand::prelude::*;
 use rand_distr::{Distribution, Normal};
@@ -35,7 +36,8 @@ use benchmark::*;
 pub use benchmark::{run_baseline_compare_command, run_benchmark_command};
 use metrics::*;
 use output::*;
-use sampling::*;
+#[cfg(test)]
+use sampling::grid_centers;
 use simulation::*;
 use sources::*;
 use topology_diagnostics::*;

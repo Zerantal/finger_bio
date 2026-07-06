@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use crate::{GrayImage, ImageDimensions};
+use crate::{GrayImage, ImageDimensions, sample_bilinear_clamped};
 
 use super::{
     ScalarField,
@@ -144,22 +144,6 @@ fn sequence_correlation(values: &[f64], lag: usize) -> f64 {
     } else {
         covariance / denominator
     }
-}
-
-fn sample_bilinear_clamped(image: &GrayImage, x: f64, y: f64) -> f64 {
-    let x = x.clamp(0.0, (image.width() - 1) as f64);
-    let y = y.clamp(0.0, (image.height() - 1) as f64);
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(image.width() - 1);
-    let y1 = (y0 + 1).min(image.height() - 1);
-    let fraction_x = x - x0 as f64;
-    let fraction_y = y - y0 as f64;
-    let top = f64::from(image.pixels()[y0 * image.width() + x0]) * (1.0 - fraction_x)
-        + f64::from(image.pixels()[y0 * image.width() + x1]) * fraction_x;
-    let bottom = f64::from(image.pixels()[y1 * image.width() + x0]) * (1.0 - fraction_x)
-        + f64::from(image.pixels()[y1 * image.width() + x1]) * fraction_x;
-    top * (1.0 - fraction_y) + bottom * fraction_y
 }
 
 fn seeded_foreground(

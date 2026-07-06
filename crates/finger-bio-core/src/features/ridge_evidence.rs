@@ -1,6 +1,4 @@
-use crate::GrayImage;
-
-use super::descriptors::sample_bilinear;
+use crate::{GrayImage, sample_bilinear_or};
 
 pub(super) struct RidgeEvidence {
     pub(super) hard_ridge: Vec<bool>,
@@ -152,18 +150,20 @@ pub(super) fn ridge_center_candidates(
                 continue;
             }
             let angle = ridge_orientation[index];
-            let center = sample_bilinear(gabor, x as f64, y as f64);
+            let center = sample_bilinear_or(gabor, x as f64, y as f64, 128.0);
             let normal_dx = -angle.sin();
             let normal_dy = angle.cos();
-            let left = sample_bilinear(
+            let left = sample_bilinear_or(
                 gabor,
                 x as f64 + normal_dx * 1.5,
                 y as f64 + normal_dy * 1.5,
+                128.0,
             );
-            let right = sample_bilinear(
+            let right = sample_bilinear_or(
                 gabor,
                 x as f64 - normal_dx * 1.5,
                 y as f64 - normal_dy * 1.5,
+                128.0,
             );
             let contrast = 0.5 * (left + right) - center;
             if center <= left + 3.0 && center <= right + 3.0 && contrast >= 2.0 {

@@ -171,7 +171,7 @@ fn sample_patch(
             let local_x = x as f64 - half_width;
             let sample_x = center_x + local_x * cosine - local_y * sine;
             let sample_y = center_y + local_x * sine + local_y * cosine;
-            let mut value = sample_bilinear(source, sample_x, sample_y);
+            let mut value = sample_bilinear_or(source, sample_x, sample_y, 128.0);
             value = 128.0 + (value - 128.0) * options.contrast + options.brightness;
             if let Some(distribution) = noise {
                 value += distribution.sample(rng);
@@ -180,27 +180,6 @@ fn sample_patch(
         }
     }
     pixels
-}
-
-fn sample_bilinear(image: &GrayImage, x: f64, y: f64) -> f64 {
-    if x < 0.0 || y < 0.0 || x > (image.width() - 1) as f64 || y > (image.height() - 1) as f64 {
-        return 128.0;
-    }
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(image.width() - 1);
-    let y1 = (y0 + 1).min(image.height() - 1);
-    let fx = x - x0 as f64;
-    let fy = y - y0 as f64;
-    let top = f64::from(image.pixels()[y0 * image.width() + x0]) * (1.0 - fx)
-        + f64::from(image.pixels()[y0 * image.width() + x1]) * fx;
-    let bottom = f64::from(image.pixels()[y1 * image.width() + x0]) * (1.0 - fx)
-        + f64::from(image.pixels()[y1 * image.width() + x1]) * fx;
-    top * (1.0 - fy) + bottom * fy
-}
-
-pub(super) fn clamp_u8(value: f64) -> u8 {
-    value.clamp(0.0, 255.0).round_ties_even() as u8
 }
 
 pub(super) fn patch_to_source_transform(

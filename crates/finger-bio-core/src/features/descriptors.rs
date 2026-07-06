@@ -9,25 +9,7 @@ use super::{
     BinaryDescriptor, DESCRIPTOR_BITS, DescriptorMode, Feature, PATCH_RADIUS, PATCH_SIDE,
     SPECTRAL_COEFFICIENTS, axial_angle_delta,
 };
-use crate::GrayImage;
-
-pub(super) fn sample_bilinear(image: &GrayImage, x: f64, y: f64) -> f64 {
-    if x < 0.0 || y < 0.0 || x > (image.width() - 1) as f64 || y > (image.height() - 1) as f64 {
-        return 128.0;
-    }
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
-    let x1 = (x0 + 1).min(image.width() - 1);
-    let y1 = (y0 + 1).min(image.height() - 1);
-    let fraction_x = x - x0 as f64;
-    let fraction_y = y - y0 as f64;
-    let pixels = image.pixels();
-    let top = f64::from(pixels[y0 * image.width() + x0]) * (1.0 - fraction_x)
-        + f64::from(pixels[y0 * image.width() + x1]) * fraction_x;
-    let bottom = f64::from(pixels[y1 * image.width() + x0]) * (1.0 - fraction_x)
-        + f64::from(pixels[y1 * image.width() + x1]) * fraction_x;
-    top * (1.0 - fraction_y) + bottom * fraction_y
-}
+use crate::{GrayImage, sample_bilinear_or};
 
 pub(super) fn sample_oriented_patch(image: &GrayImage, x: usize, y: usize, angle: f64) -> Vec<f64> {
     let cosine = angle.cos();
@@ -39,7 +21,7 @@ pub(super) fn sample_oriented_patch(image: &GrayImage, x: usize, y: usize, angle
             let patch_y = patch_y as f64;
             let sample_x = x as f64 + patch_x * cosine - patch_y * sine;
             let sample_y = y as f64 + patch_x * sine + patch_y * cosine;
-            values.push(sample_bilinear(image, sample_x, sample_y));
+            values.push(sample_bilinear_or(image, sample_x, sample_y, 128.0));
         }
     }
     values
