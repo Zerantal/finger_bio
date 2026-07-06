@@ -3,9 +3,12 @@ use std::collections::{HashMap, HashSet};
 use crate::SimilarityTransform;
 
 use super::{
-    EdgeAcceptanceConfig, EdgeEvidenceKind, MosaicEdge, accepted_adjacency,
-    connected_components_from_adjacency, cycle_support, relative_component_poses,
-    sort_edge_indices, transform_angle_error_degrees, transform_translation_error,
+    EdgeAcceptanceConfig, EdgeEvidenceKind, MosaicEdge,
+    acceptance::cycle_support,
+    components::{
+        accepted_adjacency, connected_components_from_adjacency, relative_component_poses,
+        sort_edge_indices, transform_angle_error_degrees, transform_translation_error,
+    },
 };
 
 pub(super) fn apply_provisional_promotion(
