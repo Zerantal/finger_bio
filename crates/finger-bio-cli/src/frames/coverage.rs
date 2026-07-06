@@ -249,25 +249,43 @@ fn write_coverage_csv(
     stats: &[FrameStats],
     placements: &[Placement],
 ) -> AppResult<()> {
-    let mut csv = String::from(
-        "frame,raw,usable,placement_order,parent,score,x,y,rotation_deg,dx_from_parent,dy_from_parent,overlap_pixels,unique_pixels,coverage_score,min,max,p05,p95,spread95,mean\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("coverage-placements.csv"))?;
+    writer.write_record([
+        "frame",
+        "raw",
+        "usable",
+        "placement_order",
+        "parent",
+        "score",
+        "x",
+        "y",
+        "rotation_deg",
+        "dx_from_parent",
+        "dy_from_parent",
+        "overlap_pixels",
+        "unique_pixels",
+        "coverage_score",
+        "min",
+        "max",
+        "p05",
+        "p95",
+        "spread95",
+        "mean",
+    ])?;
     for (index, frame) in frames.iter().enumerate() {
         let placement = placements
             .iter()
             .find(|placement| placement.frame == index + 1);
         let stats = stats[index];
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-            index + 1,
-            csv_escape(
-                frame
-                    .path
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("")
-            ),
-            yes_no(placement.is_some()),
+        writer.write_record([
+            (index + 1).to_string(),
+            frame
+                .path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_owned(),
+            yes_no(placement.is_some()).to_owned(),
             placement.map_or(String::new(), |placement| placement.order.to_string()),
             placement
                 .and_then(|placement| placement.parent.map(|value| value.to_string()))
@@ -299,15 +317,15 @@ fn write_coverage_csv(
             placement
                 .map(|placement| format!("{:.1}", placement.coverage_score))
                 .unwrap_or_default(),
-            stats.minimum,
-            stats.maximum,
-            stats.p05,
-            stats.p95,
-            stats.spread95,
+            stats.minimum.to_string(),
+            stats.maximum.to_string(),
+            stats.p05.to_string(),
+            stats.p95.to_string(),
+            stats.spread95.to_string(),
             format!("{:.2}", stats.mean),
-        ));
+        ])?;
     }
-    fs::write(output_dir.join("coverage-placements.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 

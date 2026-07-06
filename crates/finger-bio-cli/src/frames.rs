@@ -14,7 +14,7 @@ use crate::common::AppResult;
 #[cfg(test)]
 use crate::common::shell_quote;
 pub(crate) use crate::common::{
-    DescriptorChoice as FrameDescriptorChoice, csv_escape, feature_config_for_descriptor,
+    DescriptorChoice as FrameDescriptorChoice, feature_config_for_descriptor,
     program_arguments_report, yes_no,
 };
 use crate::common::{FrameFeatureOptions, frame_feature_config};

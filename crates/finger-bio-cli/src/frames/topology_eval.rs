@@ -509,35 +509,53 @@ fn write_topology_eval_outputs(
 }
 
 fn write_topology_eval_csv(output_dir: &Path, results: &[TopologyEvalResult]) -> AppResult<()> {
-    let mut csv = String::from(
-        "case_id,frame,kind,x,y,tolerance,expected,passed,hard_matches,endpoint_matches,rejection_matches,soft_matches,nearest_hard_distance,nearest_endpoint_distance,nearest_rejection_distance,nearest_soft_distance,endpoint_match_classes,failure,notes\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("topology-eval.csv"))?;
+    writer.write_record([
+        "case_id",
+        "frame",
+        "kind",
+        "x",
+        "y",
+        "tolerance",
+        "expected",
+        "passed",
+        "hard_matches",
+        "endpoint_matches",
+        "rejection_matches",
+        "soft_matches",
+        "nearest_hard_distance",
+        "nearest_endpoint_distance",
+        "nearest_rejection_distance",
+        "nearest_soft_distance",
+        "endpoint_match_classes",
+        "failure",
+        "notes",
+    ])?;
     for result in results {
         let expectation = &result.expectation;
-        csv.push_str(&format!(
-            "{},{},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-            csv_escape(&expectation.case_id),
-            csv_escape(&expectation.frame),
-            topology_kind_name(expectation.kind),
-            expectation.x,
-            expectation.y,
-            expectation.tolerance,
-            topology_expected_status_name(expectation.expected),
-            yes_no(result.passed),
-            result.hard_matches,
-            result.endpoint_matches,
-            result.rejection_matches,
-            result.soft_matches,
+        writer.write_record([
+            expectation.case_id.clone(),
+            expectation.frame.clone(),
+            topology_kind_name(expectation.kind).to_owned(),
+            format!("{:.1}", expectation.x),
+            format!("{:.1}", expectation.y),
+            format!("{:.1}", expectation.tolerance),
+            topology_expected_status_name(expectation.expected).to_owned(),
+            yes_no(result.passed).to_owned(),
+            result.hard_matches.to_string(),
+            result.endpoint_matches.to_string(),
+            result.rejection_matches.to_string(),
+            result.soft_matches.to_string(),
             format_optional_distance(result.nearest_hard_distance),
             format_optional_distance(result.nearest_endpoint_distance),
             format_optional_distance(result.nearest_rejection_distance),
             format_optional_distance(result.nearest_soft_distance),
-            csv_escape(&result.endpoint_match_classes),
-            csv_escape(&result.failure),
-            csv_escape(&expectation.notes),
-        ));
+            result.endpoint_match_classes.clone(),
+            result.failure.clone(),
+            expectation.notes.clone(),
+        ])?;
     }
-    fs::write(output_dir.join("topology-eval.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 

@@ -120,15 +120,76 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
         &descriptor_rarity,
     )?;
     let mut fixed_accepts = vec![0_usize; enrollment.len()];
-    let mut csv = String::from(
-        "probe,best_subtemplate,best_score,best_inliers,best_hamming,best_orientation_rms_deg,best_pair_distance_rms,best_neighbor_consistency,best_geometry_score,best_rare_inliers,best_rarity_sum,best_rarity_mean,independent_hits,corroborated_component,corroborated_hits,rarity_secondary_hits,rarity_rescued,profile_witness_hits,profile_witness_accepted,aggregate_accepted\n",
-    );
-    let mut pairwise_csv = String::from(
-        "probe,subtemplate,score,inliers,avg_hamming,orientation_rms_deg,pair_distance_rms,residual_rms,inlier_spread,neighbor_consistency,geometry_score,rare_inliers,rarity_sum,rarity_mean,graph_strict,legacy_composite,independent_accept,rarity_secondary_edge\n",
-    );
-    let mut profile_pairwise_csv = String::from(
-        "probe,subtemplate,score,inliers,avg_hamming,orientation_rms_deg,pair_distance_rms,residual_rms,inlier_spread,neighbor_consistency,geometry_score,profile_witness_accept\n",
-    );
+    let mut verification_writer =
+        csv::Writer::from_path(arguments.output_dir.join("verification.csv"))?;
+    verification_writer.write_record([
+        "probe",
+        "best_subtemplate",
+        "best_score",
+        "best_inliers",
+        "best_hamming",
+        "best_orientation_rms_deg",
+        "best_pair_distance_rms",
+        "best_neighbor_consistency",
+        "best_geometry_score",
+        "best_rare_inliers",
+        "best_rarity_sum",
+        "best_rarity_mean",
+        "independent_hits",
+        "corroborated_component",
+        "corroborated_hits",
+        "rarity_secondary_hits",
+        "rarity_rescued",
+        "profile_witness_hits",
+        "profile_witness_accepted",
+        "aggregate_accepted",
+    ])?;
+    let mut pairwise_writer =
+        csv::Writer::from_path(arguments.output_dir.join("pairwise-verification.csv"))?;
+    pairwise_writer.write_record([
+        "probe",
+        "subtemplate",
+        "score",
+        "inliers",
+        "avg_hamming",
+        "orientation_rms_deg",
+        "pair_distance_rms",
+        "residual_rms",
+        "inlier_spread",
+        "neighbor_consistency",
+        "geometry_score",
+        "rare_inliers",
+        "rarity_sum",
+        "rarity_mean",
+        "graph_strict",
+        "legacy_composite",
+        "independent_accept",
+        "rarity_secondary_edge",
+    ])?;
+    let mut profile_pairwise_writer = if profile_witness_enabled {
+        let mut writer = csv::Writer::from_path(
+            arguments
+                .output_dir
+                .join("profile-pairwise-verification.csv"),
+        )?;
+        writer.write_record([
+            "probe",
+            "subtemplate",
+            "score",
+            "inliers",
+            "avg_hamming",
+            "orientation_rms_deg",
+            "pair_distance_rms",
+            "residual_rms",
+            "inlier_spread",
+            "neighbor_consistency",
+            "geometry_score",
+            "profile_witness_accept",
+        ])?;
+        Some(writer)
+    } else {
+        None
+    };
     let mut aggregate_accepts = 0_usize;
     let mut rarity_rescued_probes = 0_usize;
     let mut profile_witness_accepts = 0_usize;
@@ -170,27 +231,26 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
             .collect();
         for (edge_index, edge) in pair_edges.iter().enumerate() {
             let rarity = rarity_evidence[edge_index];
-            pairwise_csv.push_str(&format!(
-                "{},{},{:.2},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.3},{:.2},{},{:.3},{:.3},{},{},{},{}\n",
-                csv_escape(&probe.path.display().to_string()),
+            pairwise_writer.write_record([
+                probe.path.display().to_string(),
                 frame_name(selected[edge_index]),
-                edge.score,
-                edge.inliers,
-                edge.average_hamming,
-                edge.orientation_rms_degrees,
-                edge.pair_distance_rms,
-                edge.residual_rms,
-                edge.inlier_spread,
-                edge.neighbor_consistency,
-                edge.geometry_score,
-                rarity.rare_inliers,
-                rarity.rarity_sum,
-                rarity.rarity_mean,
-                yes_no(verification_policy.strict_edge(edge, acceptance)),
-                yes_no(verification_policy.legacy_composite_edge(edge)),
-                yes_no(verification_policy.independent_edge(edge)),
-                yes_no(verification_policy.rarity_secondary_edge(edge, rarity)),
-            ));
+                format!("{:.2}", edge.score),
+                edge.inliers.to_string(),
+                format!("{:.2}", edge.average_hamming),
+                format!("{:.2}", edge.orientation_rms_degrees),
+                format!("{:.2}", edge.pair_distance_rms),
+                format!("{:.2}", edge.residual_rms),
+                format!("{:.2}", edge.inlier_spread),
+                format!("{:.3}", edge.neighbor_consistency),
+                format!("{:.2}", edge.geometry_score),
+                rarity.rare_inliers.to_string(),
+                format!("{:.3}", rarity.rarity_sum),
+                format!("{:.3}", rarity.rarity_mean),
+                yes_no(verification_policy.strict_edge(edge, acceptance)).to_owned(),
+                yes_no(verification_policy.legacy_composite_edge(edge)).to_owned(),
+                yes_no(verification_policy.independent_edge(edge)).to_owned(),
+                yes_no(verification_policy.rarity_secondary_edge(edge, rarity)).to_owned(),
+            ])?;
         }
         for (edge_index, _) in &independent {
             fixed_accepts[selected[*edge_index]] += 1;
@@ -209,49 +269,42 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
             .count();
         let rarity_rescued =
             independent.is_empty() && corroborated_hits < 2 && rarity_secondary_hits >= 2;
-        let profile_witness_hits =
-            if let Some((profile_enrollment, profile_probes)) = &profile_frames {
-                selected
-                    .iter()
-                    .map(|enrollment_index| {
-                        measure_descriptor_edge(
-                            DescriptorEvidence {
-                                index: *enrollment_index,
-                                dimensions: FT9201_IMAGE_DIMENSIONS,
-                                features: &profile_enrollment[*enrollment_index].features,
-                            },
-                            DescriptorEvidence {
-                                index: profile_enrollment.len(),
-                                dimensions: FT9201_IMAGE_DIMENSIONS,
-                                features: &profile_probes[probe_index].features,
-                            },
-                            measurement,
-                        )
-                    })
-                    .enumerate()
-                    .filter(|(edge_index, edge)| {
-                        let accepted = verification_policy.profile_witness_edge(edge);
-                        profile_pairwise_csv.push_str(&format!(
-                            "{},{},{:.2},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.3},{:.2},{}\n",
-                            csv_escape(&probe.path.display().to_string()),
-                            frame_name(selected[*edge_index]),
-                            edge.score,
-                            edge.inliers,
-                            edge.average_hamming,
-                            edge.orientation_rms_degrees,
-                            edge.pair_distance_rms,
-                            edge.residual_rms,
-                            edge.inlier_spread,
-                            edge.neighbor_consistency,
-                            edge.geometry_score,
-                            yes_no(accepted),
-                        ));
-                        accepted
-                    })
-                    .count()
-            } else {
-                0
-            };
+        let mut profile_witness_hits = 0;
+        if let Some((profile_enrollment, profile_probes)) = &profile_frames {
+            for (edge_index, enrollment_index) in selected.iter().enumerate() {
+                let edge = measure_descriptor_edge(
+                    DescriptorEvidence {
+                        index: *enrollment_index,
+                        dimensions: FT9201_IMAGE_DIMENSIONS,
+                        features: &profile_enrollment[*enrollment_index].features,
+                    },
+                    DescriptorEvidence {
+                        index: profile_enrollment.len(),
+                        dimensions: FT9201_IMAGE_DIMENSIONS,
+                        features: &profile_probes[probe_index].features,
+                    },
+                    measurement,
+                );
+                let accepted = verification_policy.profile_witness_edge(&edge);
+                if let Some(writer) = &mut profile_pairwise_writer {
+                    writer.write_record([
+                        probe.path.display().to_string(),
+                        frame_name(selected[edge_index]),
+                        format!("{:.2}", edge.score),
+                        edge.inliers.to_string(),
+                        format!("{:.2}", edge.average_hamming),
+                        format!("{:.2}", edge.orientation_rms_degrees),
+                        format!("{:.2}", edge.pair_distance_rms),
+                        format!("{:.2}", edge.residual_rms),
+                        format!("{:.2}", edge.inlier_spread),
+                        format!("{:.3}", edge.neighbor_consistency),
+                        format!("{:.2}", edge.geometry_score),
+                        yes_no(accepted).to_owned(),
+                    ])?;
+                }
+                profile_witness_hits += usize::from(accepted);
+            }
+        }
         let profile_witness_accepted = profile_witness_hits > 0;
         let aggregate_accepted = !independent.is_empty()
             || corroborated_hits >= 2
@@ -295,42 +348,33 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
                 )
             },
         );
-        csv.push_str(&format!(
-            "{},{},{:.2},{},{:.2},{:.2},{:.2},{:.3},{:.2},{},{:.3},{:.3},{},{},{},{},{},{},{},{}\n",
-            csv_escape(&probe.path.display().to_string()),
+        verification_writer.write_record([
+            probe.path.display().to_string(),
             best_name,
-            best_score,
-            best_inliers,
-            best_hamming,
-            best_orientation,
-            best_pair_distance,
-            best_neighbor,
-            best_geometry,
-            best_rare_inliers,
-            best_rarity_sum,
-            best_rarity_mean,
-            independent.len(),
+            format!("{:.2}", best_score),
+            best_inliers.to_string(),
+            format!("{:.2}", best_hamming),
+            format!("{:.2}", best_orientation),
+            format!("{:.2}", best_pair_distance),
+            format!("{:.3}", best_neighbor),
+            format!("{:.2}", best_geometry),
+            best_rare_inliers.to_string(),
+            format!("{:.3}", best_rarity_sum),
+            format!("{:.3}", best_rarity_mean),
+            independent.len().to_string(),
             component.map_or_else(String::new, |value| value.to_string()),
-            corroborated_hits,
-            rarity_secondary_hits,
-            yes_no(rarity_rescued),
-            profile_witness_hits,
-            yes_no(profile_witness_accepted),
-            yes_no(aggregate_accepted),
-        ));
+            corroborated_hits.to_string(),
+            rarity_secondary_hits.to_string(),
+            yes_no(rarity_rescued).to_owned(),
+            profile_witness_hits.to_string(),
+            yes_no(profile_witness_accepted).to_owned(),
+            yes_no(aggregate_accepted).to_owned(),
+        ])?;
     }
-    fs::write(arguments.output_dir.join("verification.csv"), csv)?;
-    fs::write(
-        arguments.output_dir.join("pairwise-verification.csv"),
-        pairwise_csv,
-    )?;
-    if profile_witness_enabled {
-        fs::write(
-            arguments
-                .output_dir
-                .join("profile-pairwise-verification.csv"),
-            profile_pairwise_csv,
-        )?;
+    verification_writer.flush()?;
+    pairwise_writer.flush()?;
+    if let Some(mut writer) = profile_pairwise_writer {
+        writer.flush()?;
     }
     let (best_fixed_index, best_fixed_accepts) = fixed_accepts
         .iter()
@@ -462,9 +506,20 @@ fn write_template_selection_csv(
     selected: &[usize],
 ) -> AppResult<()> {
     let selected: std::collections::HashSet<_> = selected.iter().copied().collect();
-    let mut csv = String::from(
-        "subtemplate,selected,graph_supported,component_id,component_size,features,feature_cells_4x5,mean_coherence,accepted_degree,quality_score,source_image\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("template-subtemplates.csv"))?;
+    writer.write_record([
+        "subtemplate",
+        "selected",
+        "graph_supported",
+        "component_id",
+        "component_size",
+        "features",
+        "feature_cells_4x5",
+        "mean_coherence",
+        "accepted_degree",
+        "quality_score",
+        "source_image",
+    ])?;
     for (index, frame) in frames.iter().enumerate() {
         let component_id = component_ids[index];
         let component_size = components[component_id - 1].len();
@@ -478,22 +533,21 @@ fn write_template_selection_csv(
             .iter()
             .filter(|edge| edge.accepted && (edge.a == index || edge.b == index))
             .count();
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{:.4},{},{:.2},{}\n",
+        writer.write_record([
             frame_name(index),
-            yes_no(selected.contains(&index)),
-            yes_no(component_size > 1),
-            component_id,
-            component_size,
-            frame.features.len(),
-            feature_grid_occupancy(&frame.features, WIDTH, HEIGHT, 4, 5),
-            mean_coherence,
-            accepted_degree,
-            template_quality(index, frames, edges),
-            csv_escape(&frame.path.display().to_string()),
-        ));
+            yes_no(selected.contains(&index)).to_owned(),
+            yes_no(component_size > 1).to_owned(),
+            component_id.to_string(),
+            component_size.to_string(),
+            frame.features.len().to_string(),
+            feature_grid_occupancy(&frame.features, WIDTH, HEIGHT, 4, 5).to_string(),
+            format!("{:.4}", mean_coherence),
+            accepted_degree.to_string(),
+            format!("{:.2}", template_quality(index, frames, edges)),
+            frame.path.display().to_string(),
+        ])?;
     }
-    fs::write(output_dir.join("template-subtemplates.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -547,26 +601,33 @@ fn write_descriptor_rarity_csv(
     component_ids: &[usize],
     rarity: &[Vec<DescriptorRarity>],
 ) -> AppResult<()> {
-    let mut csv = String::from(
-        "subtemplate,feature_index,x,y,component_id,frame_frequency,cross_component_frequency,rarity_weight\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("descriptor-rarity.csv"))?;
+    writer.write_record([
+        "subtemplate",
+        "feature_index",
+        "x",
+        "y",
+        "component_id",
+        "frame_frequency",
+        "cross_component_frequency",
+        "rarity_weight",
+    ])?;
     for (frame_index, frame) in frames.iter().enumerate() {
         for (feature_index, feature) in frame.features.iter().enumerate() {
             let value = rarity[frame_index][feature_index];
-            csv.push_str(&format!(
-                "{},{},{},{},{},{},{},{:.4}\n",
+            writer.write_record([
                 frame_name(frame_index),
-                feature_index,
-                feature.x,
-                feature.y,
-                component_ids[frame_index],
-                value.frame_frequency,
-                value.cross_component_frequency,
-                value.weight,
-            ));
+                feature_index.to_string(),
+                feature.x.to_string(),
+                feature.y.to_string(),
+                component_ids[frame_index].to_string(),
+                value.frame_frequency.to_string(),
+                value.cross_component_frequency.to_string(),
+                format!("{:.4}", value.weight),
+            ])?;
         }
     }
-    fs::write(output_dir.join("descriptor-rarity.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 

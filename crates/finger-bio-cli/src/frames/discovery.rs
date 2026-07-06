@@ -157,18 +157,18 @@ pub(super) fn write_frame_patch_assets(
 }
 
 pub(super) fn write_frame_patch_corpus(output_dir: &Path, frames: &[FrameInput]) -> AppResult<()> {
-    let mut csv = String::from("index,patch,source_image,raw_path\n");
+    let mut writer = csv::Writer::from_path(output_dir.join("patch-corpus.csv"))?;
+    writer.write_record(["index", "patch", "source_image", "raw_path"])?;
     for (index, frame) in frames.iter().enumerate() {
         let name = frame_name(index);
-        csv.push_str(&format!(
-            "{},{},{},{}\n",
-            index,
-            name,
-            super::csv_escape(&frame.path.display().to_string()),
-            super::csv_escape(&format!("patches/{name}.raw")),
-        ));
+        writer.write_record([
+            index.to_string(),
+            name.clone(),
+            frame.path.display().to_string(),
+            format!("patches/{name}.raw"),
+        ])?;
     }
-    fs::write(output_dir.join("patch-corpus.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 
