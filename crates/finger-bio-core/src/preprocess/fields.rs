@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use crate::{GrayImage, ImageDimensions};
 
-use super::{clamp_u8, image_from_pixels};
+use super::filters::{clamp_u8, image_from_pixels};
 
 /// A row-major scalar field associated with an image.
 #[derive(Clone, Debug, PartialEq)]
