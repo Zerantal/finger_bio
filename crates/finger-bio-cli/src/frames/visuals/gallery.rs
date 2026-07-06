@@ -3,9 +3,9 @@ use std::path::Path;
 
 use crate::image_output::{gray_to_rgb, save_rgb_png};
 
-use super::drawing::{draw_cross_rgb_fine, draw_rgb_arrow_fine, draw_rgb_line_fine};
+use super::drawing::{draw_cross_rgb_fine, draw_rgb_arrow_fine, draw_rgb_line_fine, fill_rect_rgb};
 use super::flow::write_frame_flow_png;
-use super::{AppResult, GrayImage, fill_rect_rgb};
+use super::{AppResult, GrayImage};
 
 pub(in crate::frames) struct FrameGallery {
     pub(in crate::frames) name: String,
