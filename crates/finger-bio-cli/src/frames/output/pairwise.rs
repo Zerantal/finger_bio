@@ -7,23 +7,33 @@ pub(in crate::frames) fn write_frame_patches_csv(
     edges: &[MosaicEdge],
 ) -> AppResult<()> {
     let (components, ids) = frame_component_map(frames.len(), edges);
-    let mut csv = String::from(
-        "patch,component_id,component_size,source_image,features,feature_cells_4x5,foreground_coverage,estimated,x,y,rotation_deg\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("patches.csv"))?;
+    writer.write_record([
+        "patch",
+        "component_id",
+        "component_size",
+        "source_image",
+        "features",
+        "feature_cells_4x5",
+        "foreground_coverage",
+        "estimated",
+        "x",
+        "y",
+        "rotation_deg",
+    ])?;
     for (index, frame) in frames.iter().enumerate() {
         let name = frame_name(index);
         let pose = poses[index];
         let component_id = ids[index];
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{:.4},{},{},{},{}\n",
+        writer.write_record([
             name,
-            component_id,
-            components[component_id.saturating_sub(1)].len(),
-            csv_escape(&frame.path.display().to_string()),
-            frame.features.len(),
-            feature_grid_occupancy(&frame.features, WIDTH, HEIGHT, 4, 5),
-            frame.foreground_coverage,
-            yes_no(pose.is_some()),
+            component_id.to_string(),
+            components[component_id.saturating_sub(1)].len().to_string(),
+            frame.path.display().to_string(),
+            frame.features.len().to_string(),
+            feature_grid_occupancy(&frame.features, WIDTH, HEIGHT, 4, 5).to_string(),
+            format!("{:.4}", frame.foreground_coverage),
+            yes_no(pose.is_some()).to_owned(),
             if pose.is_some() {
                 format!("{:.2}", pose.unwrap().tx)
             } else {
@@ -39,9 +49,9 @@ pub(in crate::frames) fn write_frame_patches_csv(
             } else {
                 String::new()
             },
-        ));
+        ])?;
     }
-    fs::write(output_dir.join("patches.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -52,9 +62,18 @@ pub(in crate::frames) fn write_frame_topology_anchor_pairwise_csv(
 ) -> AppResult<()> {
     let anchor_descriptors = frame_topology_anchor_descriptors(frames);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
-    let mut csv = String::from(
-        "a,b,edge_accepted,topology_anchor_confirmed,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("topology-anchor-pairwise.csv"))?;
+    writer.write_record([
+        "a",
+        "b",
+        "edge_accepted",
+        "topology_anchor_confirmed",
+        "anchor_descriptor_matches",
+        "anchor_descriptor_weighted_support",
+        "mean_anchor_descriptor_position_error",
+        "mean_anchor_descriptor_direction_error_deg",
+        "mean_anchor_descriptor_distance_deg",
+    ])?;
     for edge in edges {
         let support = topology_anchor_transform_support(
             &anchors_by_frame[edge.a],
@@ -64,20 +83,19 @@ pub(in crate::frames) fn write_frame_topology_anchor_pairwise_csv(
             45.0_f64.to_radians(),
             35.0_f64.to_radians(),
         );
-        csv.push_str(&format!(
-            "{},{},{},{},{},{:.4},{:.2},{:.2},{:.2}\n",
+        writer.write_record([
             frame_name(edge.a),
             frame_name(edge.b),
-            yes_no(edge.accepted),
-            yes_no(edge.topology_anchor_confirmed),
-            support.matches.len(),
-            support.weighted_support,
-            support.mean_position_error,
-            support.mean_direction_error_degrees,
-            support.mean_descriptor_distance_degrees,
-        ));
+            yes_no(edge.accepted).to_owned(),
+            yes_no(edge.topology_anchor_confirmed).to_owned(),
+            support.matches.len().to_string(),
+            format!("{:.4}", support.weighted_support),
+            format!("{:.2}", support.mean_position_error),
+            format!("{:.2}", support.mean_direction_error_degrees),
+            format!("{:.2}", support.mean_descriptor_distance_degrees),
+        ])?;
     }
-    fs::write(output_dir.join("topology-anchor-pairwise.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -89,9 +107,30 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
     let anchor_descriptors = frame_topology_anchor_descriptors(frames);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
     let config = topology_promotion_config();
-    let mut csv = String::from(
-        "a,b,edge_accepted,topology_anchor_confirmed,topology_support,topology_weighted_support,topology_combined_weighted_support,ending_support,bifurcation_support,gap_support,ordinary_endpoint_support,border_endpoint_matches,uncertain_endpoint_matches,mean_position_error,mean_endpoint_position_error,mean_endpoint_direction_error_deg,anchor_descriptor_matches,anchor_descriptor_weighted_support,mean_anchor_descriptor_position_error,mean_anchor_descriptor_direction_error_deg,mean_anchor_descriptor_distance_deg\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("topology-pairwise.csv"))?;
+    writer.write_record([
+        "a",
+        "b",
+        "edge_accepted",
+        "topology_anchor_confirmed",
+        "topology_support",
+        "topology_weighted_support",
+        "topology_combined_weighted_support",
+        "ending_support",
+        "bifurcation_support",
+        "gap_support",
+        "ordinary_endpoint_support",
+        "border_endpoint_matches",
+        "uncertain_endpoint_matches",
+        "mean_position_error",
+        "mean_endpoint_position_error",
+        "mean_endpoint_direction_error_deg",
+        "anchor_descriptor_matches",
+        "anchor_descriptor_weighted_support",
+        "mean_anchor_descriptor_position_error",
+        "mean_anchor_descriptor_direction_error_deg",
+        "mean_anchor_descriptor_distance_deg",
+    ])?;
     for edge in edges {
         let hard_support = topology_transform_support(
             &frames[edge.a].topology,
@@ -125,35 +164,35 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
             anchor_support.weighted_support,
             config,
         );
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{:.4},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{:.4},{:.2},{:.2},{:.2}\n",
+        writer.write_record([
             frame_name(edge.a),
             frame_name(edge.b),
-            yes_no(edge.accepted),
-            yes_no(edge.topology_anchor_confirmed),
-            hard_support.ending
+            yes_no(edge.accepted).to_owned(),
+            yes_no(edge.topology_anchor_confirmed).to_owned(),
+            (hard_support.ending
                 + hard_support.bifurcation
                 + hard_support.gap
-                + endpoint_support.ordinary_support,
-            topology_weighted,
-            combined_weighted,
-            hard_support.ending,
-            hard_support.bifurcation,
-            hard_support.gap,
-            endpoint_support.ordinary_support,
-            endpoint_support.border_matches,
-            endpoint_support.uncertain_matches,
-            hard_support.mean_position_error,
-            endpoint_support.mean_position_error,
-            endpoint_support.mean_direction_error_degrees,
-            anchor_support.matches.len(),
-            anchor_support.weighted_support,
-            anchor_support.mean_position_error,
-            anchor_support.mean_direction_error_degrees,
-            anchor_support.mean_descriptor_distance_degrees,
-        ));
+                + endpoint_support.ordinary_support)
+                .to_string(),
+            topology_weighted.to_string(),
+            format!("{:.4}", combined_weighted),
+            hard_support.ending.to_string(),
+            hard_support.bifurcation.to_string(),
+            hard_support.gap.to_string(),
+            endpoint_support.ordinary_support.to_string(),
+            endpoint_support.border_matches.to_string(),
+            endpoint_support.uncertain_matches.to_string(),
+            format!("{:.2}", hard_support.mean_position_error),
+            format!("{:.2}", endpoint_support.mean_position_error),
+            format!("{:.2}", endpoint_support.mean_direction_error_degrees),
+            anchor_support.matches.len().to_string(),
+            format!("{:.4}", anchor_support.weighted_support),
+            format!("{:.2}", anchor_support.mean_position_error),
+            format!("{:.2}", anchor_support.mean_direction_error_degrees),
+            format!("{:.2}", anchor_support.mean_descriptor_distance_degrees),
+        ])?;
     }
-    fs::write(output_dir.join("topology-pairwise.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -170,56 +209,92 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
             .cmp(&left.accepted)
             .then_with(|| right.score.total_cmp(&left.score))
     });
-    let mut csv = String::from(
-        "a,b,evidence_kind,descriptor_geometry_accepted,descriptor_corroboration_candidate,component_id,accepted,base_accepted,relaxed_accepted,topology_anchor_confirmed,provisional,cycle_confirmed,expanded,promotion_support,inliers,distinct_hypotheses,second_best_inliers,inlier_margin,hypothesis_score_margin,orientation_rms_deg,pair_distance_rms,avg_hamming,avg_spectral,residual_rms,inlier_spread,estimated_overlap_ratio,overlap_ncc,overlap_corr,overlap_pixels,neighbor_consistency,neighbor_hits,neighbor_total,geometry_score,score,angle_deg,tx,ty\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("pairwise-matches.csv"))?;
+    writer.write_record([
+        "a",
+        "b",
+        "evidence_kind",
+        "descriptor_geometry_accepted",
+        "descriptor_corroboration_candidate",
+        "component_id",
+        "accepted",
+        "base_accepted",
+        "relaxed_accepted",
+        "topology_anchor_confirmed",
+        "provisional",
+        "cycle_confirmed",
+        "expanded",
+        "promotion_support",
+        "inliers",
+        "distinct_hypotheses",
+        "second_best_inliers",
+        "inlier_margin",
+        "hypothesis_score_margin",
+        "orientation_rms_deg",
+        "pair_distance_rms",
+        "avg_hamming",
+        "avg_spectral",
+        "residual_rms",
+        "inlier_spread",
+        "estimated_overlap_ratio",
+        "overlap_ncc",
+        "overlap_corr",
+        "overlap_pixels",
+        "neighbor_consistency",
+        "neighbor_hits",
+        "neighbor_total",
+        "geometry_score",
+        "score",
+        "angle_deg",
+        "tx",
+        "ty",
+    ])?;
     for edge in ordered {
         let component = if edge.accepted && ids[edge.a] == ids[edge.b] {
             ids[edge.a]
         } else {
             0
         };
-        csv.push_str(&format!(
-            "{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.4},{:.2},{:.2},{:.3},{:.4},{:.4},{},{:.3},{},{},{:.2},{:.2},{:.2},{:.2},{:.2}\n",
+        writer.write_record([
             frame_name(edge.a),
             frame_name(edge.b),
-            edge.evidence_kind,
-            yes_no(edge.descriptor_geometry_accepted),
-            yes_no(edge.descriptor_corroboration_candidate),
-            component,
-            yes_no(edge.accepted),
-            yes_no(edge.base_accepted),
-            yes_no(edge.relaxed_accepted),
-            yes_no(edge.topology_anchor_confirmed),
-            yes_no(edge.provisional),
-            yes_no(edge.cycle_confirmed),
-            yes_no(edge.expanded),
-            edge.promotion_support,
-            edge.inliers,
-            edge.distinct_hypotheses,
-            edge.second_best_inliers,
-            edge.inlier_margin,
-            edge.hypothesis_score_margin,
-            edge.orientation_rms_degrees,
-            edge.pair_distance_rms,
-            edge.average_hamming,
-            edge.average_spectral,
-            edge.residual_rms,
-            edge.inlier_spread,
-            edge.overlap_ratio,
-            edge.overlap_ncc,
-            edge.overlap_correlation,
-            edge.overlap_pixels,
-            edge.neighbor_consistency,
-            edge.neighbor_hits,
-            edge.neighbor_total,
-            edge.geometry_score,
-            edge.score,
-            edge.transform_ab.angle.to_degrees(),
-            edge.transform_ab.tx,
-            edge.transform_ab.ty,
-        ));
+            format!("{:?}", edge.evidence_kind),
+            yes_no(edge.descriptor_geometry_accepted).to_owned(),
+            yes_no(edge.descriptor_corroboration_candidate).to_owned(),
+            component.to_string(),
+            yes_no(edge.accepted).to_owned(),
+            yes_no(edge.base_accepted).to_owned(),
+            yes_no(edge.relaxed_accepted).to_owned(),
+            yes_no(edge.topology_anchor_confirmed).to_owned(),
+            yes_no(edge.provisional).to_owned(),
+            yes_no(edge.cycle_confirmed).to_owned(),
+            yes_no(edge.expanded).to_owned(),
+            edge.promotion_support.to_string(),
+            edge.inliers.to_string(),
+            edge.distinct_hypotheses.to_string(),
+            edge.second_best_inliers.to_string(),
+            edge.inlier_margin.to_string(),
+            format!("{:.2}", edge.hypothesis_score_margin),
+            format!("{:.2}", edge.orientation_rms_degrees),
+            format!("{:.2}", edge.pair_distance_rms),
+            format!("{:.2}", edge.average_hamming),
+            format!("{:.4}", edge.average_spectral),
+            format!("{:.2}", edge.residual_rms),
+            format!("{:.2}", edge.inlier_spread),
+            format!("{:.3}", edge.overlap_ratio),
+            format!("{:.4}", edge.overlap_ncc),
+            format!("{:.4}", edge.overlap_correlation),
+            edge.overlap_pixels.to_string(),
+            format!("{:.3}", edge.neighbor_consistency),
+            edge.neighbor_hits.to_string(),
+            edge.neighbor_total.to_string(),
+            format!("{:.2}", edge.geometry_score),
+            format!("{:.2}", edge.score),
+            format!("{:.2}", edge.transform_ab.angle.to_degrees()),
+            format!("{:.2}", edge.transform_ab.tx),
+            format!("{:.2}", edge.transform_ab.ty),
+        ])?;
     }
-    fs::write(output_dir.join("pairwise-matches.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }

@@ -30,34 +30,51 @@ pub(in crate::frames) fn write_frame_topology_comparison_report(
             .total_cmp(&left.1.topology_combined_weighted_support)
     });
 
-    let mut csv = String::from(
-        "category,a,b,accepted,base_accepted,topology_anchor_confirmed,inliers,avg_hamming,residual_rms,orientation_rms_deg,pair_distance_rms,angle_deg,tx,ty,topology_weighted_support,topology_combined_weighted_support,anchor_descriptor_matches,anchor_descriptor_weighted_support\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("topology-comparison.csv"))?;
+    writer.write_record([
+        "category",
+        "a",
+        "b",
+        "accepted",
+        "base_accepted",
+        "topology_anchor_confirmed",
+        "inliers",
+        "avg_hamming",
+        "residual_rms",
+        "orientation_rms_deg",
+        "pair_distance_rms",
+        "angle_deg",
+        "tx",
+        "ty",
+        "topology_weighted_support",
+        "topology_combined_weighted_support",
+        "anchor_descriptor_matches",
+        "anchor_descriptor_weighted_support",
+    ])?;
     for (edge, stats) in &scored {
         let category = topology_comparison_category(edge, stats);
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{:.4},{},{:.4}\n",
-            category,
+        writer.write_record([
+            category.to_owned(),
             frame_name(edge.a),
             frame_name(edge.b),
-            yes_no(edge.accepted),
-            yes_no(edge.base_accepted),
-            yes_no(edge.topology_anchor_confirmed),
-            edge.inliers,
-            edge.average_hamming,
-            edge.residual_rms,
-            edge.orientation_rms_degrees,
-            edge.pair_distance_rms,
-            edge.transform_ab.angle.to_degrees(),
-            edge.transform_ab.tx,
-            edge.transform_ab.ty,
-            stats.topology_weighted_support,
-            stats.topology_combined_weighted_support,
-            stats.anchor_descriptor_matches,
-            stats.anchor_descriptor_weighted_support,
-        ));
+            yes_no(edge.accepted).to_owned(),
+            yes_no(edge.base_accepted).to_owned(),
+            yes_no(edge.topology_anchor_confirmed).to_owned(),
+            edge.inliers.to_string(),
+            format!("{:.2}", edge.average_hamming),
+            format!("{:.2}", edge.residual_rms),
+            format!("{:.2}", edge.orientation_rms_degrees),
+            format!("{:.2}", edge.pair_distance_rms),
+            format!("{:.2}", edge.transform_ab.angle.to_degrees()),
+            format!("{:.2}", edge.transform_ab.tx),
+            format!("{:.2}", edge.transform_ab.ty),
+            stats.topology_weighted_support.to_string(),
+            format!("{:.4}", stats.topology_combined_weighted_support),
+            stats.anchor_descriptor_matches.to_string(),
+            format!("{:.4}", stats.anchor_descriptor_weighted_support),
+        ])?;
     }
-    fs::write(output_dir.join("topology-comparison.csv"), csv)?;
+    writer.flush()?;
 
     let mut markdown = String::from(
         "# Topology comparison\n\nThis report ranks descriptor pair transforms by the diagnostic combined topology score.\n\n",

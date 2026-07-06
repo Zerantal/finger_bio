@@ -8,9 +8,20 @@ pub(in crate::frames) fn write_frame_expansion_diagnostics(
 ) -> AppResult<()> {
     let config = EdgeAcceptanceConfig::default();
     let (components, ids) = frame_component_map(frames.len(), edges);
-    let mut csv = String::from(
-        "component_id,component_members,target_patch,total_predictions,best_cluster_size,best_cluster_score,best_cluster_mean_x,best_cluster_mean_y,best_cluster_mean_angle_deg,cluster_failures,support_edges\n",
-    );
+    let mut writer = csv::Writer::from_path(output_dir.join("expansion-diagnostics.csv"))?;
+    writer.write_record([
+        "component_id",
+        "component_members",
+        "target_patch",
+        "total_predictions",
+        "best_cluster_size",
+        "best_cluster_score",
+        "best_cluster_mean_x",
+        "best_cluster_mean_y",
+        "best_cluster_mean_angle_deg",
+        "cluster_failures",
+        "support_edges",
+    ])?;
     let mut text = vec![
         "FT9201 frame-stitch expansion diagnostics".to_owned(),
         String::new(),
@@ -93,20 +104,19 @@ pub(in crate::frames) fn write_frame_expansion_diagnostics(
                 .collect::<Vec<_>>();
             let score = cluster_score(&best_cluster, edges);
             let cluster_failures = cluster_failure_reasons(&best_cluster, edges, config);
-            csv.push_str(&format!(
-                "{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{},{}\n",
-                component_id,
-                csv_escape(&members.join(" ")),
+            writer.write_record([
+                component_id.to_string(),
+                members.join(" "),
                 frame_name(outside),
-                predictions.len(),
-                best_cluster.len(),
-                score,
-                cluster_pose.tx,
-                cluster_pose.ty,
-                cluster_pose.angle.to_degrees(),
-                csv_escape(&cluster_failures),
-                csv_escape(&support_edges.join(" | ")),
-            ));
+                predictions.len().to_string(),
+                best_cluster.len().to_string(),
+                format!("{:.2}", score),
+                format!("{:.2}", cluster_pose.tx),
+                format!("{:.2}", cluster_pose.ty),
+                format!("{:.2}", cluster_pose.angle.to_degrees()),
+                cluster_failures.clone(),
+                support_edges.join(" | "),
+            ])?;
             text.push(format!(
                 "  target {}: predictions={} best_cluster={} score={:.2} mean_pose=({:.2},{:.2},{:.2}deg) fail={}",
                 frame_name(outside),
@@ -138,7 +148,7 @@ pub(in crate::frames) fn write_frame_expansion_diagnostics(
         text.push(String::new());
     }
 
-    fs::write(output_dir.join("expansion-diagnostics.csv"), csv)?;
+    writer.flush()?;
     fs::write(
         output_dir.join("expansion-diagnostics.txt"),
         text.join("\n") + "\n",
