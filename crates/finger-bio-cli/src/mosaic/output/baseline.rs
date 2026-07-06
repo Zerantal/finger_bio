@@ -11,23 +11,35 @@ pub(in crate::mosaic) fn write_baseline_compare_outputs(
 }
 
 fn write_baseline_compare_csv(output: &Path, rows: &[BenchmarkComparisonRow]) -> AppResult<()> {
-    let mut csv = String::from(
-        "key,status,baseline_run_id,current_run_id,baseline_graph_signature,current_graph_signature,graph_signature_changed,baseline_bad_accepted_edges,current_bad_accepted_edges,bad_accepted_edge_delta,edge_precision_delta,edge_recall_delta,recoverable_component_recall_delta,reconstruction_iou_delta,qualified_patch_recall_delta,passed,failures\n",
-    );
+    let mut writer = ::csv::Writer::from_path(output.join("mosaic-baseline-comparison.csv"))?;
+    writer.write_record([
+        "key",
+        "status",
+        "baseline_run_id",
+        "current_run_id",
+        "baseline_graph_signature",
+        "current_graph_signature",
+        "graph_signature_changed",
+        "baseline_bad_accepted_edges",
+        "current_bad_accepted_edges",
+        "bad_accepted_edge_delta",
+        "edge_precision_delta",
+        "edge_recall_delta",
+        "recoverable_component_recall_delta",
+        "reconstruction_iou_delta",
+        "qualified_patch_recall_delta",
+        "passed",
+        "failures",
+    ])?;
     for row in rows {
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
-            csv_escape(&row.key),
-            csv_escape(&row.status),
-            csv_escape(&optional_record_text(&row.baseline, |record| &record.run_id)),
-            csv_escape(&optional_record_text(&row.current, |record| &record.run_id)),
-            csv_escape(&optional_record_text(&row.baseline, |record| {
-                &record.graph_signature
-            })),
-            csv_escape(&optional_record_text(&row.current, |record| {
-                &record.graph_signature
-            })),
-            yes_no(row.graph_signature_changed),
+        writer.write_record([
+            row.key.clone(),
+            row.status.clone(),
+            optional_record_text(&row.baseline, |record| &record.run_id),
+            optional_record_text(&row.current, |record| &record.run_id),
+            optional_record_text(&row.baseline, |record| &record.graph_signature),
+            optional_record_text(&row.current, |record| &record.graph_signature),
+            yes_no(row.graph_signature_changed).to_owned(),
             row.baseline
                 .as_ref()
                 .map_or_else(String::new, |record| record.bad_accepted_edges.to_string()),
@@ -40,11 +52,11 @@ fn write_baseline_compare_csv(output: &Path, rows: &[BenchmarkComparisonRow]) ->
             optional_delta(row.recoverable_component_recall_delta),
             optional_delta(row.reconstruction_iou_delta),
             optional_delta(row.qualified_patch_recall_delta),
-            yes_no(row.failures.is_empty()),
-            csv_escape(&row.failures.join("; ")),
-        ));
+            yes_no(row.failures.is_empty()).to_owned(),
+            row.failures.join("; "),
+        ])?;
     }
-    fs::write(output.join("mosaic-baseline-comparison.csv"), csv)?;
+    writer.flush()?;
     Ok(())
 }
 
