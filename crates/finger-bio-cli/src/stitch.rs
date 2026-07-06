@@ -27,7 +27,7 @@ pub fn run_default_config_command(arguments: &DefaultStitchConfigArgs) -> AppRes
 }
 
 /// Configuration for the frame stitching pipeline.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StitchParams {
     /// Edge measurement thresholds
     #[serde(default)]
@@ -38,7 +38,7 @@ pub struct StitchParams {
 }
 
 /// Edge measurement parameters
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeasurementParams {
     pub min_inliers: usize,
@@ -76,7 +76,7 @@ pub struct MeasurementParams {
 }
 
 /// Edge acceptance parameters
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AcceptanceParams {
     pub base_min_inliers: usize,
     pub base_min_correlation: f64,
@@ -319,81 +319,21 @@ impl StitchParams {
 }
 
 /// Generate a default TOML configuration file as a string.
-pub fn default_config_toml() -> &'static str {
-    r#"[measurement]
-min_inliers = 2
-min_correlation = 0.60
-min_geometry = 40.0
-min_neighbor = 0.25
-min_spread = 8.0
-ransac_error = 8.0
-max_hamming = 40.0
-max_residual = 4.5
-expansion_min_inliers = 2
-expansion_max_hamming = 64.0
-expansion_max_spectral = 9999.0
-expansion_max_residual = 4.5
-expansion_min_spread = 8.0
-expansion_min_geometry = 40.0
-expansion_min_neighbor = 0.25
-relaxed_min_inliers = 2
-relaxed_max_hamming = 12.0
-relaxed_max_residual = 5.0
-relaxed_min_overlap_ratio = 0.55
-relaxed_min_correlation = 0.50
-relaxed_min_geometry = 55.0
-relaxed_min_neighbor = 0.50
-relaxed_min_pixels = 200
-spectral_weight = 20.0
-spectral_max_distance = 0.8
-ncc_step = 2
-ncc_min_pixels = 20
-ncc_weight = 50.0
-max_orientation_rms_degrees = 3.0
-max_pair_distance_rms = 1.25
-corroboration_max_orientation_rms_degrees = 4.0
-corroboration_max_pair_distance_rms = 1.4
+pub fn default_config_toml() -> String {
+    toml::to_string_pretty(&StitchParams::default())
+        .expect("default stitch configuration should serialize to TOML")
+}
 
-[acceptance]
-base_min_inliers = 3
-base_min_correlation = 0.75
-min_geometry = 40.0
-min_neighbor = 0.25
-cycle_confirm = true
-cycle_min_inliers = 2
-cycle_min_geometry = 0.0
-cycle_min_neighbor = 0.0
-cycle_angle_error_degrees = 8.0
-cycle_translation_error = 12.0
-promote_provisional = true
-promote_min_inliers = 2
-promote_min_correlation = 0.60
-promote_min_spread = 8.0
-promote_min_geometry = 40.0
-promote_min_neighbor = 0.25
-promote_angle_error_degrees = 6.0
-promote_translation_error = 8.0
-expand_components = true
-expand_min_support = 2
-expand_min_inliers = 2
-expand_strong_inliers = 3
-expand_min_strong_support = 1
-expand_min_spread = 8.0
-expand_max_hamming = 64.0
-expand_max_spectral = 9999.0
-expand_min_geometry = 40.0
-expand_min_neighbor = 0.25
-expand_min_correlation = 0.60
-expand_max_residual = 4.5
-expand_angle_error_degrees = 8.0
-expand_translation_error = 12.0
-expand_spectral_weight = 20.0
-ncc_min_pixels = 20
-expand_relaxed_min_support = 2
-expand_relaxed_max_hamming = 14.0
-expand_relaxed_min_overlap_ratio = 0.65
-expand_relaxed_min_geometry = 55.0
-expand_relaxed_min_neighbor = 0.50
-expand_cluster_max_residual = 6.0
-"#
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_default_config_round_trips_to_default_params() {
+        let generated = default_config_toml();
+        let parsed: StitchParams =
+            toml::from_str(&generated).expect("generated default config should parse");
+
+        assert_eq!(parsed, StitchParams::default());
+    }
 }
