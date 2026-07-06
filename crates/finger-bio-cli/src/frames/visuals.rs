@@ -1,7 +1,6 @@
-use std::fs;
 use std::path::Path;
 
-use crate::image_output::{gray_to_rgb, save_rgb_png};
+use crate::image_output::gray_to_rgb;
 
 use super::*;
 
@@ -9,73 +8,18 @@ mod annotations;
 mod descriptors;
 mod drawing;
 mod flow;
+mod gallery;
 mod markdown;
 
 use annotations::*;
 use descriptors::descriptor_gallery_tiles;
 use drawing::*;
-use flow::write_frame_flow_png;
+pub(super) use gallery::{
+    FrameGallery, GalleryAnnotation, GalleryAsset, GalleryTile, LegendEntry,
+    gallery_tile_from_gray, gallery_tile_from_rgb, gallery_tile_from_rgb_with_annotations,
+    gallery_tile_with_annotations, render_gallery_tile, write_frame_gallery_assets,
+};
 pub(super) use markdown::{write_descriptor_flow_markdown, write_descriptor_index_markdown};
-
-pub(super) struct FrameGallery {
-    pub(super) name: String,
-    pub(super) flow_relative_path: String,
-    pub(super) assets: Vec<GalleryAsset>,
-}
-
-pub(super) struct GalleryAsset {
-    pub(super) caption: &'static str,
-    pub(super) relative_path: String,
-    pub(super) legend: Vec<LegendEntry>,
-}
-
-pub(super) struct GalleryTile {
-    pub(super) caption: &'static str,
-    pub(super) width: usize,
-    pub(super) height: usize,
-    pub(super) pixels: Vec<u8>,
-    pub(super) annotations: Vec<GalleryAnnotation>,
-    pub(super) legend: Vec<LegendEntry>,
-}
-
-#[derive(Clone)]
-pub(super) enum GalleryAnnotation {
-    Cross {
-        x: f64,
-        y: f64,
-        color: [u8; 3],
-        radius: f64,
-        width: usize,
-    },
-    Line {
-        x0: f64,
-        y0: f64,
-        x1: f64,
-        y1: f64,
-        color: [u8; 3],
-        width: usize,
-    },
-    Arrow {
-        x0: f64,
-        y0: f64,
-        x1: f64,
-        y1: f64,
-        color: [u8; 3],
-        width: usize,
-    },
-}
-
-#[derive(Clone)]
-pub(super) struct LegendEntry {
-    pub(super) color: [u8; 3],
-    pub(super) label: &'static str,
-}
-
-impl LegendEntry {
-    pub(super) fn new(color: [u8; 3], label: &'static str) -> Self {
-        Self { color, label }
-    }
-}
 
 pub(super) fn write_frame_feature_visualizations(
     frame: &FrameInput,
@@ -220,211 +164,6 @@ pub(super) fn write_frame_feature_visualizations(
     }
     tiles.extend(descriptor_gallery_tiles(&frame.features));
     write_frame_gallery_assets(output, name, &tiles)
-}
-
-pub(super) fn gallery_tile_from_gray(caption: &'static str, image: &GrayImage) -> GalleryTile {
-    gallery_tile_from_rgb(
-        caption,
-        image.width(),
-        image.height(),
-        gray_to_rgb(image.pixels()),
-    )
-}
-
-pub(super) fn gallery_tile_from_rgb(
-    caption: &'static str,
-    width: usize,
-    height: usize,
-    pixels: Vec<u8>,
-) -> GalleryTile {
-    GalleryTile {
-        caption,
-        width,
-        height,
-        pixels,
-        annotations: Vec::new(),
-        legend: Vec::new(),
-    }
-}
-
-pub(super) fn gallery_tile_from_rgb_with_annotations(
-    caption: &'static str,
-    width: usize,
-    height: usize,
-    pixels: Vec<u8>,
-    annotations: Vec<GalleryAnnotation>,
-    legend: Vec<LegendEntry>,
-) -> GalleryTile {
-    GalleryTile {
-        caption,
-        width,
-        height,
-        pixels,
-        annotations,
-        legend,
-    }
-}
-
-pub(super) fn gallery_tile_with_annotations(
-    caption: &'static str,
-    image: &GrayImage,
-    annotations: Vec<GalleryAnnotation>,
-    legend: Vec<LegendEntry>,
-) -> GalleryTile {
-    GalleryTile {
-        caption,
-        width: image.width(),
-        height: image.height(),
-        pixels: gray_to_rgb(image.pixels()),
-        annotations,
-        legend,
-    }
-}
-
-pub(super) fn write_frame_gallery_assets(
-    output: &Path,
-    name: &str,
-    tiles: &[GalleryTile],
-) -> AppResult<FrameGallery> {
-    const SCALE: usize = 4;
-
-    let frame_dir = output.join(name);
-    fs::create_dir_all(&frame_dir)?;
-    let mut assets = Vec::with_capacity(tiles.len());
-    for tile in tiles {
-        let file_name = format!("{}.png", gallery_tile_slug(tile.caption));
-        let (width, height, pixels) = render_gallery_tile(tile, SCALE);
-        save_rgb_png(&frame_dir.join(&file_name), width, height, &pixels)?;
-        assets.push(GalleryAsset {
-            caption: tile.caption,
-            relative_path: format!("{name}/{file_name}"),
-            legend: tile.legend.clone(),
-        });
-    }
-    let flow_relative_path = write_frame_flow_png(output, name, tiles)?;
-    Ok(FrameGallery {
-        name: name.to_owned(),
-        flow_relative_path,
-        assets,
-    })
-}
-
-pub(super) fn render_gallery_tile(tile: &GalleryTile, scale: usize) -> (usize, usize, Vec<u8>) {
-    let width = tile.width * scale;
-    let height = tile.height * scale;
-    let mut pixels = vec![0; width * height * 3];
-    paste_upscaled_rgb_tile(
-        &mut pixels,
-        width,
-        height,
-        tile.width,
-        tile.height,
-        &tile.pixels,
-        0,
-        0,
-        scale,
-    );
-    draw_gallery_annotations(&mut pixels, width, height, &tile.annotations, 0, 0, scale);
-    (width, height, pixels)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paste_upscaled_rgb_tile(
-    output: &mut [u8],
-    output_width: usize,
-    output_height: usize,
-    tile_width: usize,
-    tile_height: usize,
-    tile: &[u8],
-    offset_x: usize,
-    offset_y: usize,
-    scale: usize,
-) {
-    for y in 0..tile_height {
-        for x in 0..tile_width {
-            let tile_index = (y * tile_width + x) * 3;
-            let color = [tile[tile_index], tile[tile_index + 1], tile[tile_index + 2]];
-            fill_rect_rgb(
-                output,
-                output_width,
-                output_height,
-                offset_x + x * scale,
-                offset_y + y * scale,
-                scale,
-                scale,
-                color,
-            );
-        }
-    }
-}
-
-fn draw_gallery_annotations(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    annotations: &[GalleryAnnotation],
-    offset_x: usize,
-    offset_y: usize,
-    scale: usize,
-) {
-    let map_x = |x: f64| offset_x as f64 + (x + 0.5) * scale as f64;
-    let map_y = |y: f64| offset_y as f64 + (y + 0.5) * scale as f64;
-    for annotation in annotations {
-        match *annotation {
-            GalleryAnnotation::Cross {
-                x,
-                y,
-                color,
-                radius,
-                width: line_width,
-            } => draw_cross_rgb_fine(
-                pixels,
-                width,
-                height,
-                map_x(x),
-                map_y(y),
-                radius * scale as f64,
-                line_width,
-                color,
-            ),
-            GalleryAnnotation::Line {
-                x0,
-                y0,
-                x1,
-                y1,
-                color,
-                width: line_width,
-            } => draw_rgb_line_fine(
-                pixels,
-                width,
-                height,
-                map_x(x0),
-                map_y(y0),
-                map_x(x1),
-                map_y(y1),
-                line_width,
-                color,
-            ),
-            GalleryAnnotation::Arrow {
-                x0,
-                y0,
-                x1,
-                y1,
-                color,
-                width: line_width,
-            } => draw_rgb_arrow_fine(
-                pixels,
-                width,
-                height,
-                map_x(x0),
-                map_y(y0),
-                map_x(x1),
-                map_y(y1),
-                line_width,
-                color,
-            ),
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -694,22 +433,4 @@ fn topology_evidence_rgb(hard_ridge: &GrayImage, uncertainty: &GrayImage) -> Vec
             [value, value, value]
         })
         .collect()
-}
-
-fn gallery_tile_slug(caption: &str) -> String {
-    let mut slug = String::new();
-    let mut last_dash = false;
-    for ch in caption.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            slug.push('-');
-            last_dash = true;
-        }
-    }
-    if slug.ends_with('-') {
-        slug.pop();
-    }
-    slug
 }
