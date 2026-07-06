@@ -1,9 +1,7 @@
-use std::collections::HashMap;
 use std::error::Error;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use finger_bio_core::preprocess::{
     gabor_bank_default, local_standardize_default, orientation_and_coherence_default,
@@ -11,6 +9,12 @@ use finger_bio_core::preprocess::{
 };
 use finger_bio_core::{
     DescriptorMode, Feature, FeatureConfig, GrayImage, ImageDimensions, extract_features,
+};
+
+mod diff_common;
+
+use diff_common::{
+    key_value_usize, parse_dimension, read_f64le, read_key_values, run_python_exporter,
 };
 
 const FLOAT_TOLERANCE: f64 = 1.0e-10;
@@ -30,11 +34,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let height = parse_dimension(arguments.get(3), 80, "height")?;
     fs::create_dir_all(&output_dir)?;
 
-    export_python_reference(&input, &output_dir, width, height)?;
-    let manifest = read_manifest(&output_dir.join("manifest.txt"))?;
+    run_python_exporter(
+        "export_preprocess_reference.py",
+        &[&input, &output_dir],
+        width,
+        height,
+    )?;
+    let manifest = read_key_values(&output_dir.join("manifest.txt"))?;
     let dimensions = ImageDimensions {
-        width: manifest_usize(&manifest, "width")?,
-        height: manifest_usize(&manifest, "height")?,
+        width: key_value_usize(&manifest, "width")?,
+        height: key_value_usize(&manifest, "height")?,
     };
     let image = GrayImage::load(&input, ImageDimensions { width, height })?;
     if image.dimensions() != dimensions {
@@ -134,88 +143,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("All preprocessing and feature extraction stages are compatible.");
     Ok(())
-}
-
-fn parse_dimension(
-    value: Option<&std::ffi::OsString>,
-    default: usize,
-    name: &str,
-) -> Result<usize, Box<dyn Error>> {
-    let Some(value) = value else {
-        return Ok(default);
-    };
-    let parsed = value
-        .to_str()
-        .ok_or_else(|| format!("{name} is not valid UTF-8"))?
-        .parse::<usize>()?;
-    if parsed == 0 {
-        return Err(format!("{name} must be greater than zero").into());
-    }
-    Ok(parsed)
-}
-
-fn export_python_reference(
-    input: &Path,
-    output_dir: &Path,
-    width: usize,
-    height: usize,
-) -> Result<(), Box<dyn Error>> {
-    let exporter =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/export_preprocess_reference.py");
-    let status = Command::new("python3")
-        .arg(exporter)
-        .arg(input)
-        .arg(output_dir)
-        .arg("--width")
-        .arg(width.to_string())
-        .arg("--height")
-        .arg(height.to_string())
-        .status()?;
-    if !status.success() {
-        return Err(format!("Python reference exporter exited with {status}").into());
-    }
-    Ok(())
-}
-
-fn read_manifest(path: &Path) -> Result<HashMap<String, String>, Box<dyn Error>> {
-    let mut values = HashMap::new();
-    for (line_number, line) in fs::read_to_string(path)?.lines().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            return Err(format!(
-                "{}:{}: invalid manifest line",
-                path.display(),
-                line_number + 1
-            )
-            .into());
-        };
-        values.insert(key.to_owned(), value.to_owned());
-    }
-    Ok(values)
-}
-
-fn manifest_usize(manifest: &HashMap<String, String>, key: &str) -> Result<usize, Box<dyn Error>> {
-    Ok(manifest
-        .get(key)
-        .ok_or_else(|| format!("manifest is missing {key}"))?
-        .parse()?)
-}
-
-fn read_f64le(path: &Path) -> Result<Vec<f64>, Box<dyn Error>> {
-    let bytes = fs::read(path)?;
-    let chunks = bytes.chunks_exact(8);
-    if !chunks.remainder().is_empty() {
-        return Err(format!("{} has a partial f64 value", path.display()).into());
-    }
-    Ok(chunks
-        .map(|chunk| {
-            let mut encoded = [0_u8; 8];
-            encoded.copy_from_slice(chunk);
-            f64::from_le_bytes(encoded)
-        })
-        .collect())
 }
 
 fn compare_bytes(stage: &str, actual: &[u8], expected: &[u8]) -> bool {
