@@ -5,7 +5,8 @@ use crate::{GrayImage, ImageDimensions};
 use super::{
     ScalarField,
     filters::{local_stats, smooth_field},
-    local_standardize_default, orientation_and_coherence_default,
+    gabor::orientation_and_coherence_default,
+    local_standardize_default,
 };
 
 /// Estimate soft fingerprint foreground confidence from original-image texture.
