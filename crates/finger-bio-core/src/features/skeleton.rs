@@ -168,15 +168,28 @@ pub(super) fn skeletonize_patch(binary: &[bool]) -> Vec<bool> {
 }
 
 pub(super) fn skeletonize_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
-    let mut skeleton = binary.to_vec();
+    let padded_width = width + 2;
+    let padded_height = height + 2;
+    let mut skeleton = vec![false; padded_width * padded_height];
+    for y in 0..height {
+        for x in 0..width {
+            skeleton[(y + 1) * padded_width + x + 1] = binary[y * width + x];
+        }
+    }
     loop {
-        let removed_step1 = thinning_pass_binary(&mut skeleton, width, height, true);
-        let removed_step2 = thinning_pass_binary(&mut skeleton, width, height, false);
+        let removed_step1 = thinning_pass_binary(&mut skeleton, padded_width, padded_height, true);
+        let removed_step2 = thinning_pass_binary(&mut skeleton, padded_width, padded_height, false);
         if removed_step1 + removed_step2 == 0 {
             break;
         }
     }
-    skeleton
+    let mut cropped = vec![false; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            cropped[y * width + x] = skeleton[(y + 1) * padded_width + x + 1];
+        }
+    }
+    cropped
 }
 
 fn thinning_pass_binary(
@@ -330,4 +343,36 @@ pub(super) fn skeleton_minutiae_sectors(skeleton: &[bool]) -> (Vec<f64>, Vec<f64
         *value /= bifurcation_norm;
     }
     (endings, bifurcations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_frame_skeletonization_thins_ridges_touching_frame_edge() {
+        let width = 7;
+        let height = 9;
+        let mut binary = vec![false; width * height];
+        for y in 0..height {
+            for x in 2..=4 {
+                binary[y * width + x] = true;
+            }
+        }
+
+        let skeleton = skeletonize_binary(&binary, width, height);
+
+        assert!(
+            skeleton.iter().any(|value| *value),
+            "skeleton should retain the ridge course"
+        );
+        assert!(skeleton[0..width].iter().filter(|value| **value).count() <= 1);
+        assert!(
+            skeleton[(height - 1) * width..height * width]
+                .iter()
+                .filter(|value| **value)
+                .count()
+                <= 1
+        );
+    }
 }
