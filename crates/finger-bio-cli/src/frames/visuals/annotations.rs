@@ -283,3 +283,26 @@ pub(super) fn topology_anchor_descriptor_annotations(frame: &FrameInput) -> Vec<
     }
     annotations
 }
+
+pub(super) fn ridge_course_vector_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    for sample in ridge_course_vectors(frame) {
+        let half_length = 3.0;
+        annotations.push(GalleryAnnotation::Line {
+            x0: sample.x - sample.angle.cos() * half_length,
+            y0: sample.y - sample.angle.sin() * half_length,
+            x1: sample.x + sample.angle.cos() * half_length,
+            y1: sample.y + sample.angle.sin() * half_length,
+            color: [16, 185, 129],
+            width: 2,
+        });
+        annotations.push(GalleryAnnotation::Cross {
+            x: sample.x,
+            y: sample.y,
+            color: [250, 204, 21],
+            radius: 0.6,
+            width: 1,
+        });
+    }
+    annotations
+}

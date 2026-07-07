@@ -46,6 +46,7 @@ mod hypothesis_diagnostics;
 mod mosaic_output;
 mod output;
 mod placement;
+mod ridge_courses;
 mod topology_eval;
 mod verify;
 mod visuals;
@@ -58,6 +59,7 @@ use hypothesis_diagnostics::*;
 use mosaic_output::*;
 use output::*;
 use placement::*;
+use ridge_courses::*;
 pub use topology_eval::run_topology_eval_command;
 pub use verify::{FrameVerifyArgs, run_frame_verify_command};
 
@@ -388,6 +390,7 @@ fn write_frame_stitch(
     write_frame_topology_junction_csv(output_dir, frames)?;
     write_frame_topology_rejection_csv(output_dir, frames)?;
     write_frame_topology_trace_junction_csv(output_dir, frames)?;
+    write_frame_ridge_course_vectors_csv(output_dir, frames)?;
     write_frame_topology_anchor_descriptor_csv(output_dir, frames)?;
     write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;

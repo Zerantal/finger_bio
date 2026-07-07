@@ -275,6 +275,51 @@ pub(in crate::frames) fn write_frame_topology_trace_junction_csv(
     Ok(())
 }
 
+pub(in crate::frames) fn write_frame_ridge_course_vectors_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+) -> AppResult<()> {
+    let mut writer = csv::Writer::from_path(output_dir.join("ridge-course-vectors.csv"))?;
+    writer.write_record([
+        "frame",
+        "course_id",
+        "sample_id",
+        "x",
+        "y",
+        "angle_deg",
+        "coherence",
+        "arc_length",
+        "s_norm",
+        "course_length",
+        "curvature_deg_per_px",
+        "pixel_count",
+        "start_degree",
+        "end_degree",
+    ])?;
+    for (frame_index, frame) in frames.iter().enumerate() {
+        for sample in ridge_course_vectors(frame) {
+            writer.write_record([
+                frame_name(frame_index),
+                sample.course_id.to_string(),
+                sample.sample_id.to_string(),
+                format!("{:.2}", sample.x),
+                format!("{:.2}", sample.y),
+                format!("{:.2}", sample.angle.to_degrees()),
+                format!("{:.3}", sample.coherence),
+                format!("{:.2}", sample.arc_length),
+                format!("{:.3}", sample.normalized_arc_length),
+                format!("{:.2}", sample.course_length),
+                format!("{:.3}", sample.curvature.to_degrees()),
+                sample.pixel_count.to_string(),
+                sample.start_degree.to_string(),
+                sample.end_degree.to_string(),
+            ])?;
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 pub(in crate::frames) fn write_frame_topology_anchor_descriptor_csv(
     output_dir: &Path,
     frames: &[FrameInput],

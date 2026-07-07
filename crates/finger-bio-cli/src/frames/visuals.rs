@@ -98,6 +98,18 @@ pub(super) fn write_frame_feature_visualizations(
                 LegendEntry::new([74, 222, 128], "gap"),
             ],
         ),
+        gallery_tile_from_rgb_with_annotations(
+            "Ridge course vectors",
+            frame.raw.width(),
+            frame.raw.height(),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, [128, 128, 128]),
+            ridge_course_vector_annotations(frame),
+            vec![
+                LegendEntry::new([128, 128, 128], "skeleton"),
+                LegendEntry::new([16, 185, 129], "ridge-course orientation"),
+                LegendEntry::new([250, 204, 21], "sample point"),
+            ],
+        ),
         gallery_tile_with_annotations(
             "Topology endpoints",
             &frame.raw,
