@@ -41,6 +41,7 @@ use finger_bio_core::{
 
 mod coverage;
 mod discovery;
+mod ground_truth;
 mod hypothesis_diagnostics;
 mod mosaic_output;
 mod output;
@@ -52,6 +53,7 @@ mod visuals;
 use coverage::*;
 pub use coverage::{CoverageAnalyzeArgs, run_coverage_analyze_command};
 use discovery::*;
+use ground_truth::*;
 use hypothesis_diagnostics::*;
 use mosaic_output::*;
 use output::*;
@@ -123,6 +125,9 @@ pub struct FrameStitchArgs {
     /// Path to TOML configuration file with measurement and acceptance parameters.
     #[arg(long)]
     params: Option<PathBuf>,
+    /// Manual overlap/transform CSV used only for evaluation reporting.
+    #[arg(long)]
+    ground_truth: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -224,6 +229,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         arguments.image_assisted,
         arguments.enable_combined_topology_promotion,
         topology_polarity,
+        arguments.ground_truth.as_deref(),
     )?;
     println!(
         "stitched {} frame(s) into {}",
@@ -254,6 +260,7 @@ fn write_frame_stitch(
     image_assisted: bool,
     enable_combined_topology_promotion: bool,
     topology_polarity: TopologyPolarity,
+    ground_truth: Option<&Path>,
 ) -> AppResult<()> {
     let patch_dir = output_dir.join("patches");
     let preprocessed_dir = output_dir.join("preprocessed");
@@ -388,6 +395,9 @@ fn write_frame_stitch(
         measurement.matching,
         measurement,
     )?;
+    if let Some(ground_truth) = ground_truth {
+        write_frame_ground_truth_report(output_dir, frames, &edges, ground_truth)?;
+    }
     write_frame_report(output_dir, frames, &poses, &edges, topology_polarity)?;
     write_frame_stitch_report(output_dir, frames, &poses, &edges)?;
     write_frame_expansion_diagnostics(output_dir, frames, &poses, &edges)?;
