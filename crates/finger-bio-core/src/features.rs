@@ -598,16 +598,19 @@ mod tests {
                 direction: -90.0_f64.to_radians(),
                 length: 8.0,
                 reaches_edge: false,
+                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: 135.0_f64.to_radians(),
                 length: 6.0,
                 reaches_edge: false,
+                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: 45.0_f64.to_radians(),
                 length: 6.0,
                 reaches_edge: false,
+                fit_residual: 0.0,
             },
         ];
         let asymmetric_split = [
@@ -615,16 +618,19 @@ mod tests {
                 direction: 180.0_f64.to_radians(),
                 length: 8.0,
                 reaches_edge: false,
+                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: 0.0_f64.to_radians(),
                 length: 8.0,
                 reaches_edge: false,
+                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: -45.0_f64.to_radians(),
                 length: 6.0,
                 reaches_edge: false,
+                fit_residual: 0.0,
             },
         ];
 

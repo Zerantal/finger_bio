@@ -13,6 +13,20 @@ pub(in crate::features) struct SkeletonBranch {
     pub(in crate::features) direction: f64,
     pub(in crate::features) length: f64,
     pub(in crate::features) reaches_edge: bool,
+    pub(in crate::features) fit_residual: f64,
+}
+
+struct ValidClusterAnchor {
+    anchor: usize,
+    branch_directions: Vec<f64>,
+    topology_support: f64,
+    score: f64,
+}
+
+#[derive(Clone, Copy)]
+enum BranchDirectionMode {
+    FittedCourse,
+    LegacySampleRay,
 }
 
 pub(in crate::features) fn topology_bifurcation_events(
@@ -201,6 +215,16 @@ fn branch_topology_support(sustained_branches: &[SkeletonBranch]) -> f64 {
         .collect::<Vec<_>>();
     lengths.sort_by(|left, right| right.total_cmp(left));
     lengths.iter().take(3).sum::<f64>() / 3.0
+}
+
+fn cluster_anchor_score(sustained_branches: &[SkeletonBranch], topology_support: f64) -> f64 {
+    let mut residuals = sustained_branches
+        .iter()
+        .map(|branch| branch.fit_residual)
+        .collect::<Vec<_>>();
+    residuals.sort_by(|left, right| left.total_cmp(right));
+    let residual = residuals.iter().take(3).sum::<f64>() / 3.0;
+    residual - 0.25 * topology_support
 }
 
 fn collect_local_junction_neighborhood(
@@ -454,8 +478,19 @@ fn best_valid_cluster_anchor(
     min_topology_support: f64,
 ) -> Option<(usize, Vec<f64>, f64)> {
     let extended = cluster_is_extended(cluster, width);
-    let centroid_candidates = cluster_anchor_candidates(cluster, ridge_confidence, width, false);
-    for anchor in centroid_candidates {
+    let mut best = None;
+    for anchor in cluster_anchor_candidates(cluster, ridge_confidence, width, false) {
+        let boundary_distance = topology_boundary_distance(
+            ridge_confidence,
+            width,
+            height,
+            anchor % width,
+            anchor / width,
+            10,
+        );
+        if extended && boundary_distance < 2.0 {
+            continue;
+        }
         if let Some(candidate) = valid_cluster_anchor(
             skeleton,
             width,
@@ -466,27 +501,17 @@ fn best_valid_cluster_anchor(
             min_branch_length,
             min_topology_support,
         ) {
-            let boundary_distance = topology_boundary_distance(
-                ridge_confidence,
-                width,
-                height,
-                anchor % width,
-                anchor / width,
-                10,
-            );
-            if !extended || boundary_distance >= 2.0 {
-                return Some(candidate);
+            if best
+                .as_ref()
+                .is_none_or(|current: &ValidClusterAnchor| candidate.score < current.score)
+            {
+                best = Some(candidate);
             }
-            break;
         }
     }
-    if !extended {
-        return None;
-    }
-    cluster_anchor_candidates(cluster, ridge_confidence, width, true)
-        .into_iter()
-        .find_map(|anchor| {
-            valid_cluster_anchor(
+    if best.is_none() && extended {
+        for anchor in cluster_anchor_candidates(cluster, ridge_confidence, width, true) {
+            if let Some(candidate) = valid_cluster_anchor(
                 skeleton,
                 width,
                 height,
@@ -495,8 +520,23 @@ fn best_valid_cluster_anchor(
                 allow_edge_branches,
                 min_branch_length,
                 min_topology_support,
-            )
-        })
+            ) {
+                if best
+                    .as_ref()
+                    .is_none_or(|current: &ValidClusterAnchor| candidate.score < current.score)
+                {
+                    best = Some(candidate);
+                }
+            }
+        }
+    }
+    best.map(|candidate| {
+        (
+            candidate.anchor,
+            candidate.branch_directions,
+            candidate.topology_support,
+        )
+    })
 }
 
 fn valid_cluster_anchor(
@@ -508,8 +548,51 @@ fn valid_cluster_anchor(
     allow_edge_branches: bool,
     min_branch_length: f64,
     min_topology_support: f64,
-) -> Option<(usize, Vec<f64>, f64)> {
-    let mut branches = trace_cluster_branches(skeleton, width, height, cluster, anchor);
+) -> Option<ValidClusterAnchor> {
+    let branches = trace_cluster_branches_with_mode(
+        skeleton,
+        width,
+        height,
+        cluster,
+        anchor,
+        BranchDirectionMode::FittedCourse,
+    );
+    if let Some(candidate) = valid_anchor_from_branches(
+        anchor,
+        branches,
+        allow_edge_branches,
+        min_branch_length,
+        min_topology_support,
+        0.0,
+    ) {
+        return Some(candidate);
+    }
+    let branches = trace_cluster_branches_with_mode(
+        skeleton,
+        width,
+        height,
+        cluster,
+        anchor,
+        BranchDirectionMode::LegacySampleRay,
+    );
+    valid_anchor_from_branches(
+        anchor,
+        branches,
+        allow_edge_branches,
+        min_branch_length,
+        min_topology_support,
+        0.5,
+    )
+}
+
+fn valid_anchor_from_branches(
+    anchor: usize,
+    mut branches: Vec<SkeletonBranch>,
+    allow_edge_branches: bool,
+    min_branch_length: f64,
+    min_topology_support: f64,
+    score_penalty: f64,
+) -> Option<ValidClusterAnchor> {
     deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
     let sustained_branches = branches
         .iter()
@@ -523,11 +606,12 @@ fn valid_cluster_anchor(
     }
     let branch_directions = topology_bifurcation_signature(&sustained_branches)?;
     let topology_support = branch_topology_support(&sustained_branches);
-    (topology_support >= min_topology_support).then_some((
+    (topology_support >= min_topology_support).then(|| ValidClusterAnchor {
         anchor,
         branch_directions,
         topology_support,
-    ))
+        score: cluster_anchor_score(&sustained_branches, topology_support) + score_penalty,
+    })
 }
 
 fn cluster_anchor_candidates(
@@ -591,6 +675,24 @@ fn trace_cluster_branches(
     cluster: &[usize],
     anchor: usize,
 ) -> Vec<SkeletonBranch> {
+    trace_cluster_branches_with_mode(
+        skeleton,
+        width,
+        height,
+        cluster,
+        anchor,
+        BranchDirectionMode::FittedCourse,
+    )
+}
+
+fn trace_cluster_branches_with_mode(
+    skeleton: &[bool],
+    width: usize,
+    height: usize,
+    cluster: &[usize],
+    anchor: usize,
+    direction_mode: BranchDirectionMode,
+) -> Vec<SkeletonBranch> {
     let mut in_cluster = vec![false; skeleton.len()];
     for index in cluster {
         in_cluster[*index] = true;
@@ -613,6 +715,7 @@ fn trace_cluster_branches(
                 anchor,
                 *index,
                 neighbor,
+                direction_mode,
             ) {
                 branches.push(branch);
             }
@@ -630,6 +733,7 @@ fn trace_branch_from_cluster(
     anchor: usize,
     cluster_index: usize,
     start: usize,
+    direction_mode: BranchDirectionMode,
 ) -> Option<SkeletonBranch> {
     let anchor_x = (anchor % width) as f64;
     let anchor_y = (anchor / width) as f64;
@@ -676,11 +780,22 @@ fn trace_branch_from_cluster(
         length += pixel_step_length(previous, current, width);
         samples.push(current);
     }
-    // Estimate course beyond the noisy pixels immediately surrounding a
-    // thinned junction. Eight pixels is long enough to reveal a genuine split
-    // in these 64x80 sensor frames while remaining local to the event.
-    let sample = samples[samples.len().min(9).saturating_sub(1)];
-    let direction = ((sample / width) as f64 - anchor_y).atan2((sample % width) as f64 - anchor_x);
+    let (direction, fit_residual) = match direction_mode {
+        BranchDirectionMode::FittedCourse => {
+            fit_branch_course_direction(anchor_x, anchor_y, &samples, width)?
+        }
+        BranchDirectionMode::LegacySampleRay => {
+            // Estimate course beyond the noisy pixels immediately surrounding
+            // a thinned junction. This is the previous fallback behaviour:
+            // less stable than a fitted course, but useful when the fit would
+            // reject an otherwise obvious bifurcation.
+            let sample = samples[samples.len().min(9).saturating_sub(1)];
+            (
+                ((sample / width) as f64 - anchor_y).atan2((sample % width) as f64 - anchor_x),
+                1.0,
+            )
+        }
+    };
     let current_x = current % width;
     let current_y = current / width;
     let reaches_edge =
@@ -689,5 +804,54 @@ fn trace_branch_from_cluster(
         direction,
         length,
         reaches_edge,
+        fit_residual,
     })
+}
+
+fn fit_branch_course_direction(
+    anchor_x: f64,
+    anchor_y: f64,
+    samples: &[usize],
+    width: usize,
+) -> Option<(f64, f64)> {
+    if samples.is_empty() {
+        return None;
+    }
+    let fit_start = samples.len().min(2);
+    let fit_end = samples.len().min(12);
+    let fit_samples = if fit_end > fit_start + 2 {
+        &samples[fit_start..fit_end]
+    } else {
+        samples
+    };
+    let mean_x = fit_samples
+        .iter()
+        .map(|index| (*index % width) as f64)
+        .sum::<f64>()
+        / fit_samples.len() as f64;
+    let mean_y = fit_samples
+        .iter()
+        .map(|index| (*index / width) as f64)
+        .sum::<f64>()
+        / fit_samples.len() as f64;
+    let direction = if (mean_x - anchor_x).hypot(mean_y - anchor_y) > 1.0e-6 {
+        (mean_y - anchor_y).atan2(mean_x - anchor_x)
+    } else {
+        let sample = *fit_samples.last()?;
+        ((sample / width) as f64 - anchor_y).atan2((sample % width) as f64 - anchor_x)
+    };
+    let normal_x = -direction.sin();
+    let normal_y = direction.cos();
+    let residual = (fit_samples
+        .iter()
+        .map(|sample| {
+            let dx = (*sample % width) as f64 - anchor_x;
+            let dy = (*sample / width) as f64 - anchor_y;
+            let distance = dx * normal_x + dy * normal_y;
+            distance * distance
+        })
+        .sum::<f64>()
+        / fit_samples.len() as f64)
+        .sqrt();
+    Some((direction, residual))
 }

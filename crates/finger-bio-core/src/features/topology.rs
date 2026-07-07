@@ -350,6 +350,7 @@ pub(in crate::features) fn extract_soft_topology_events(
                     direction: (endpoint.y - target_y as f64).atan2(endpoint.x - target_x as f64),
                     length: distance,
                     reaches_edge: false,
+                    fit_residual: 0.0,
                 });
                 deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
                 let Some(directions) = topology_bifurcation_signature(&branches) else {
@@ -421,6 +422,7 @@ pub(in crate::features) fn extract_soft_topology_events(
                         direction: (endpoint.y - center_y).atan2(endpoint.x - center_x),
                         length: distance,
                         reaches_edge: false,
+                        fit_residual: 0.0,
                     });
                 }
                 if !valid {
@@ -523,6 +525,7 @@ pub(in crate::features) fn skeleton_course_branches(
                 || current_y <= 1
                 || current_x + 2 >= width
                 || current_y + 2 >= height,
+            fit_residual: 0.0,
         });
     }
     branches
