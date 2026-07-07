@@ -221,6 +221,14 @@ pub(in crate::frames) fn write_frame_report(
         "- topology-trace-junctions.csv\n",
         "- topology-trace-junctions.csv\n- topology-anchor-descriptors.csv\n- topology-anchor-pairwise.csv\n- topology-comparison.csv\n- topology-comparison.md\n",
     );
+    report = report.replace(
+        "- ridge-course-vectors.csv\n",
+        "- ridge-course-vectors.csv\n- contact-blobs.csv (when --depth-band-visuals is provided)\n- contact-blob-stability.csv (when --depth-band-visuals is provided)\n",
+    );
+    report = report.replace(
+        "- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n",
+        "- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n- ground-truth-contact-blobs.csv (when --ground-truth is provided)\n",
+    );
     report.push_str(&program_arguments_report());
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;
     Ok(())

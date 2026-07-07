@@ -394,6 +394,9 @@ fn write_frame_stitch(
     write_frame_topology_anchor_descriptor_csv(output_dir, frames)?;
     write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;
+    if depth_band_visuals {
+        write_frame_contact_blob_csvs(output_dir, frames, &edges)?;
+    }
     write_frame_topology_comparison_report(output_dir, frames, &edges)?;
     write_frame_hypothesis_csv(
         output_dir,

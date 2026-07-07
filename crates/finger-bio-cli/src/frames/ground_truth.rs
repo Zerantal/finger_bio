@@ -4,8 +4,8 @@ use std::path::Path;
 use finger_bio_core::{MosaicEdge, SimilarityTransform};
 
 use super::{
-    AppResult, FrameInput, frame_name, frame_topology_evidence, ridge_course_vectors,
-    topology_promotion_config, yes_no,
+    AppResult, ContactBlobSupportSummary, FrameInput, contact_blob_support_summary, frame_name,
+    frame_topology_evidence, ridge_course_vectors, topology_promotion_config, yes_no,
 };
 use crate::topology_common::{topology_anchor_descriptors_for, topology_anchors_by_item};
 use finger_bio_core::topology_hypothesis_stats;
@@ -95,8 +95,17 @@ pub(super) fn write_frame_ground_truth_report(
     }
 
     let ridge_flow = write_ground_truth_ridge_flow_csv(output_dir, frames, &pairs)?;
+    let contact_blobs = write_ground_truth_contact_blob_csv(output_dir, frames, &pairs)?;
     write_ground_truth_pairwise_csv(output_dir, frames, edges, &pairs)?;
-    write_ground_truth_markdown(output_dir, frames, edges, &pairs, &skipped, &ridge_flow)?;
+    write_ground_truth_markdown(
+        output_dir,
+        frames,
+        edges,
+        &pairs,
+        &skipped,
+        &ridge_flow,
+        &contact_blobs,
+    )?;
     Ok(())
 }
 
@@ -137,6 +146,10 @@ fn write_ground_truth_pairwise_csv(
     let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
     let anchors_by_frame = topology_anchors_by_item(frames.len(), &anchor_descriptors);
     let edge_map = edge_map(edges);
+    let contact_summaries = pairs
+        .iter()
+        .map(|pair| contact_blob_support_summary(frames, pair.a, pair.b, pair.expected_a_to_b))
+        .collect::<Vec<_>>();
 
     let mut writer = csv::Writer::from_path(output_dir.join("ground-truth-pairwise.csv"))?;
     writer.write_record([
@@ -171,10 +184,15 @@ fn write_ground_truth_pairwise_csv(
         "topology_combined_weighted_support",
         "anchor_descriptor_matches",
         "anchor_descriptor_weighted_support",
+        "manual_contact_blob_matches",
+        "manual_contact_blob_weighted_support",
+        "manual_contact_blob_mean_anchor_error",
+        "manual_contact_blob_mean_relative_error",
+        "manual_contact_blob_mean_orientation_error_deg",
         "notes",
     ])?;
 
-    for pair in pairs {
+    for (pair_index, pair) in pairs.iter().enumerate() {
         let a = pair.a.min(pair.b);
         let b = pair.a.max(pair.b);
         let expected = if pair.a == a {
@@ -193,6 +211,7 @@ fn write_ground_truth_pairwise_csv(
                 topology_config,
             )
         });
+        let contact_summary = &contact_summaries[pair_index];
         let (angle_error, translation_error) = edge.map_or((f64::NAN, f64::NAN), |edge| {
             (
                 signed_angle_error_degrees(
@@ -253,11 +272,69 @@ fn write_ground_truth_pairwise_csv(
             stats.as_ref().map_or(String::new(), |stats| {
                 format!("{:.4}", stats.anchor_descriptor_weighted_support)
             }),
+            contact_summary.matches.to_string(),
+            format!("{:.4}", contact_summary.weighted_support),
+            finite_or_blank(contact_summary.mean_anchor_error),
+            finite_or_blank(contact_summary.mean_relative_error),
+            finite_or_blank(contact_summary.mean_orientation_error_degrees),
             pair.notes.clone(),
         ])?;
     }
     writer.flush()?;
     Ok(())
+}
+
+fn write_ground_truth_contact_blob_csv(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    pairs: &[GroundTruthPair],
+) -> AppResult<Vec<ContactBlobSupportSummary>> {
+    let mut writer = csv::Writer::from_path(output_dir.join("ground-truth-contact-blobs.csv"))?;
+    writer.write_record([
+        "manual_a_label",
+        "manual_b_label",
+        "a",
+        "b",
+        "confidence",
+        "cluster",
+        "expected_a_to_b_angle_deg",
+        "expected_a_to_b_tx",
+        "expected_a_to_b_ty",
+        "matches",
+        "weighted_support",
+        "mean_centroid_error_px",
+        "mean_anchor_error_px",
+        "mean_relative_vector_error_px",
+        "mean_orientation_error_deg",
+        "mean_area_ratio",
+        "notes",
+    ])?;
+    let mut summaries = Vec::new();
+    for pair in pairs {
+        let summary = contact_blob_support_summary(frames, pair.a, pair.b, pair.expected_a_to_b);
+        writer.write_record([
+            pair.a_label.clone(),
+            pair.b_label.clone(),
+            frame_name(pair.a),
+            frame_name(pair.b),
+            pair.confidence.clone(),
+            pair.cluster.clone(),
+            format!("{:.2}", pair.expected_a_to_b.angle.to_degrees()),
+            format!("{:.2}", pair.expected_a_to_b.tx),
+            format!("{:.2}", pair.expected_a_to_b.ty),
+            summary.matches.to_string(),
+            format!("{:.4}", summary.weighted_support),
+            finite_or_blank(summary.mean_centroid_error),
+            finite_or_blank(summary.mean_anchor_error),
+            finite_or_blank(summary.mean_relative_error),
+            finite_or_blank(summary.mean_orientation_error_degrees),
+            finite_or_blank(summary.mean_area_ratio),
+            pair.notes.clone(),
+        ])?;
+        summaries.push(summary);
+    }
+    writer.flush()?;
+    Ok(summaries)
 }
 
 #[derive(Clone, Debug)]
@@ -462,6 +539,7 @@ fn write_ground_truth_markdown(
     pairs: &[GroundTruthPair],
     skipped: &[String],
     ridge_flow: &[RidgeFlowSummary],
+    contact_blobs: &[ContactBlobSupportSummary],
 ) -> AppResult<()> {
     let edge_map = edge_map(edges);
     let ground_truth_keys = pairs
@@ -563,7 +641,7 @@ fn write_ground_truth_markdown(
         summary.rejected_manual_pairs
     ));
     report.push_str(&format!("- skipped CSV rows: {}\n\n", skipped.len()));
-    report.push_str("Detailed stitch rows are written to `ground-truth-pairwise.csv`; manual-transform ridge-course agreement is written to `ground-truth-ridge-flow.csv`.\n\n");
+    report.push_str("Detailed stitch rows are written to `ground-truth-pairwise.csv`; manual-transform ridge-course agreement is written to `ground-truth-ridge-flow.csv`; manual-transform contact-blob constellation support is written to `ground-truth-contact-blobs.csv`.\n\n");
 
     report.push_str("## Evaluation summary\n\n");
     report.push_str(&format!(
@@ -692,6 +770,37 @@ fn write_ground_truth_markdown(
                 summary.match_ratio_b,
                 finite_or_blank(summary.mean_position_error),
                 finite_or_blank(summary.mean_angle_error_degrees),
+            ));
+        }
+    }
+
+    report
+        .push_str("\n## Strongest contact-blob constellation support under manual transforms\n\n");
+    report.push_str("| pair | matches | weighted support | mean centroid error | mean anchor error | mean relative error | mean orientation error |\n");
+    report.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    if contact_blobs.is_empty() {
+        report.push_str("| _none_ | | | | | | |\n");
+    } else {
+        let mut ranked = contact_blobs.iter().enumerate().collect::<Vec<_>>();
+        ranked.sort_by(|left, right| {
+            right
+                .1
+                .weighted_support
+                .total_cmp(&left.1.weighted_support)
+                .then_with(|| right.1.matches.cmp(&left.1.matches))
+        });
+        for (pair_index, summary) in ranked.into_iter().take(20) {
+            let pair = &pairs[pair_index];
+            report.push_str(&format!(
+                "| {}↔{} | {} | {:.4} | {} | {} | {} | {} |\n",
+                pair.a_label,
+                pair.b_label,
+                summary.matches,
+                summary.weighted_support,
+                finite_or_blank(summary.mean_centroid_error),
+                finite_or_blank(summary.mean_anchor_error),
+                finite_or_blank(summary.mean_relative_error),
+                finite_or_blank(summary.mean_orientation_error_degrees),
             ));
         }
     }
