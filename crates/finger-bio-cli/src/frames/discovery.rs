@@ -130,6 +130,7 @@ pub(super) fn write_frame_patch_assets(
     patch_dir: &Path,
     preprocessed_dir: &Path,
     descriptor_dir: &Path,
+    include_depth_band_visuals: bool,
 ) -> AppResult<()> {
     let mut galleries = Vec::with_capacity(frames.len());
     for (index, frame) in frames.iter().enumerate() {
@@ -149,6 +150,7 @@ pub(super) fn write_frame_patch_assets(
             frame,
             &name,
             descriptor_dir,
+            include_depth_band_visuals,
         )?);
     }
     write_descriptor_index_markdown(descriptor_dir, &galleries)?;

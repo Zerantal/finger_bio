@@ -128,6 +128,9 @@ pub struct FrameStitchArgs {
     /// Manual overlap/transform CSV used only for evaluation reporting.
     #[arg(long)]
     ground_truth: Option<PathBuf>,
+    /// Include experimental per-frame percentile depth-band PNGs in descriptor galleries.
+    #[arg(long)]
+    depth_band_visuals: bool,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -230,6 +233,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         arguments.enable_combined_topology_promotion,
         topology_polarity,
         arguments.ground_truth.as_deref(),
+        arguments.depth_band_visuals,
     )?;
     println!(
         "stitched {} frame(s) into {}",
@@ -261,6 +265,7 @@ fn write_frame_stitch(
     enable_combined_topology_promotion: bool,
     topology_polarity: TopologyPolarity,
     ground_truth: Option<&Path>,
+    depth_band_visuals: bool,
 ) -> AppResult<()> {
     let patch_dir = output_dir.join("patches");
     let preprocessed_dir = output_dir.join("preprocessed");
@@ -367,7 +372,13 @@ fn write_frame_stitch(
     compose_mosaic(&gabor, Some(&foreground), &placed)?
         .0
         .save_pgm(output_dir.join("mosaic-gabor.pgm"))?;
-    write_frame_patch_assets(frames, &patch_dir, &preprocessed_dir, &descriptor_dir)?;
+    write_frame_patch_assets(
+        frames,
+        &patch_dir,
+        &preprocessed_dir,
+        &descriptor_dir,
+        depth_band_visuals,
+    )?;
     write_frame_patch_corpus(output_dir, frames)?;
     write_frame_patches_csv(output_dir, frames, &poses, &edges)?;
     write_frame_pairwise_csv(output_dir, frames, &edges)?;

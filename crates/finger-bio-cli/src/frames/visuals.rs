@@ -5,6 +5,7 @@ use crate::image_output::gray_to_rgb;
 use super::*;
 
 mod annotations;
+mod depth_bands;
 mod descriptors;
 mod drawing;
 mod flow;
@@ -12,6 +13,7 @@ mod gallery;
 mod markdown;
 
 use annotations::*;
+use depth_bands::depth_band_gallery_tiles;
 use descriptors::descriptor_gallery_tiles;
 use drawing::*;
 pub(super) use gallery::{
@@ -25,9 +27,13 @@ pub(super) fn write_frame_feature_visualizations(
     frame: &FrameInput,
     name: &str,
     output: &Path,
+    include_depth_band_visuals: bool,
 ) -> AppResult<FrameGallery> {
-    let mut tiles = vec![
-        gallery_tile_from_gray("Raw frame", &frame.raw),
+    let mut tiles = vec![gallery_tile_from_gray("Raw frame", &frame.raw)];
+    if include_depth_band_visuals {
+        tiles.extend(depth_band_gallery_tiles(&frame.raw));
+    }
+    tiles.extend([
         gallery_tile_from_gray("Gabor", &frame.topology_gabor),
         gallery_tile_from_gray("Foreground confidence", &frame.foreground),
         gallery_tile_with_annotations(
@@ -158,7 +164,7 @@ pub(super) fn write_frame_feature_visualizations(
                 LegendEntry::new([34, 211, 238], "accepted ending"),
             ],
         ),
-    ];
+    ]);
     if frame.features.is_empty() {
         return write_frame_gallery_assets(output, name, &tiles);
     }
