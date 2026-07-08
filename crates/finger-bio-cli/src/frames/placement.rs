@@ -15,6 +15,12 @@ const COMPONENT_POSE_PROMOTE_MIN_RIDGE_FLOW_MATCHES: usize = 20;
 const COMPONENT_POSE_PROMOTE_MIN_RIDGE_FLOW_WEIGHT: f64 = 8.0;
 const COMPONENT_POSE_PROMOTE_MAX_RIDGE_FLOW_POSITION_ERROR: f64 = 3.0;
 const COMPONENT_POSE_PROMOTE_MAX_RIDGE_FLOW_ANGLE_ERROR: f64 = 10.0;
+const COMPONENT_BRIDGE_PROMOTE_MIN_CLUSTER: usize = 3;
+const COMPONENT_BRIDGE_PROMOTE_MIN_RIDGE_FLOW_EDGES: usize = 2;
+const COMPONENT_BRIDGE_PROMOTE_MAX_HAMMING: f64 = 32.0;
+const COMPONENT_BRIDGE_PROMOTE_MAX_RESIDUAL: f64 = 6.0;
+const COMPONENT_BRIDGE_PROMOTE_MIN_GEOMETRY: f64 = 55.0;
+const COMPONENT_BRIDGE_PROMOTE_MIN_NEIGHBOR: f64 = 0.50;
 
 pub(super) fn build_frame_poses(
     node_count: usize,
@@ -70,6 +76,46 @@ pub(super) fn apply_component_pose_ridge_flow_promotion(
                     &poses,
                     &cluster,
                     cluster_pose,
+                ) && best
+                    .as_ref()
+                    .is_none_or(|current: &ComponentPosePromotion| candidate.score > current.score)
+                {
+                    best = Some(candidate);
+                }
+            }
+        }
+        for source_component_index in 0..components.len() {
+            if components[source_component_index].len() < 2 {
+                continue;
+            }
+            let source_component_id = source_component_index + 1;
+            for target_component_index in 0..components.len() {
+                if source_component_index == target_component_index
+                    || components[target_component_index].len() < 2
+                {
+                    continue;
+                }
+                let target_component_id = target_component_index + 1;
+                let predictions = component_bridge_predictions(
+                    edges,
+                    &poses,
+                    &component_ids,
+                    source_component_id,
+                    target_component_id,
+                );
+                let cluster = best_prediction_cluster(&predictions, config);
+                if cluster.len() < COMPONENT_BRIDGE_PROMOTE_MIN_CLUSTER {
+                    continue;
+                }
+                let component_delta = mean_prediction_pose(&cluster);
+                if let Some(candidate) = best_component_bridge_promotion_candidate(
+                    frames,
+                    edges,
+                    &poses,
+                    &component_ids,
+                    target_component_id,
+                    &cluster,
+                    component_delta,
                 ) && best
                     .as_ref()
                     .is_none_or(|current: &ComponentPosePromotion| candidate.score > current.score)
@@ -137,14 +183,69 @@ fn component_pose_predictions(
     predictions
 }
 
+fn component_bridge_predictions(
+    edges: &[MosaicEdge],
+    poses: &[Option<SimilarityTransform>],
+    component_ids: &[usize],
+    source_component_id: usize,
+    target_component_id: usize,
+) -> Vec<ExpansionPrediction> {
+    let mut predictions = Vec::new();
+    for (edge_index, edge) in edges.iter().enumerate() {
+        if edge.accepted || !component_bridge_support_edge(edge) {
+            continue;
+        }
+        let a_source = component_ids[edge.a] == source_component_id;
+        let b_source = component_ids[edge.b] == source_component_id;
+        let a_target = component_ids[edge.a] == target_component_id;
+        let b_target = component_ids[edge.b] == target_component_id;
+        let Some((source, target, predicted_target_pose)) = (if a_source && b_target {
+            poses[edge.a].map(|source_pose| {
+                (
+                    edge.a,
+                    edge.b,
+                    source_pose.compose(edge.transform_ab.inverse()),
+                )
+            })
+        } else if b_source && a_target {
+            poses[edge.b]
+                .map(|source_pose| (edge.b, edge.a, source_pose.compose(edge.transform_ab)))
+        } else {
+            None
+        }) else {
+            continue;
+        };
+        let Some(current_target_pose) = poses[target] else {
+            continue;
+        };
+        predictions.push(ExpansionPrediction {
+            edge_index,
+            known: source,
+            outside: target,
+            pose: predicted_target_pose.compose(current_target_pose.inverse()),
+        });
+    }
+    predictions
+}
+
 fn component_pose_support_edge(edge: &MosaicEdge) -> bool {
     edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
         && !edge.accepted
         && edge.inliers >= 1
-        && edge.average_hamming <= COMPONENT_POSE_PROMOTE_MAX_HAMMING
-        && edge.residual_rms <= COMPONENT_POSE_PROMOTE_MAX_RESIDUAL
+        && edge.average_hamming <= COMPONENT_BRIDGE_PROMOTE_MAX_HAMMING
+        && edge.residual_rms <= COMPONENT_BRIDGE_PROMOTE_MAX_RESIDUAL
         && edge.geometry_score >= 35.0
-        && edge.neighbor_consistency >= 0.20
+        && edge.neighbor_consistency >= 0.0
+}
+
+fn component_bridge_support_edge(edge: &MosaicEdge) -> bool {
+    edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
+        && !edge.accepted
+        && edge.inliers >= 2
+        && edge.average_hamming <= COMPONENT_BRIDGE_PROMOTE_MAX_HAMMING
+        && edge.residual_rms <= COMPONENT_BRIDGE_PROMOTE_MAX_RESIDUAL
+        && edge.geometry_score >= COMPONENT_BRIDGE_PROMOTE_MIN_GEOMETRY
+        && edge.neighbor_consistency >= COMPONENT_BRIDGE_PROMOTE_MIN_NEIGHBOR
 }
 
 fn best_component_pose_promotion_candidate(
@@ -180,6 +281,53 @@ fn best_component_pose_promotion_candidate(
         .max_by(|left, right| left.score.total_cmp(&right.score))
 }
 
+fn best_component_bridge_promotion_candidate(
+    frames: &[FrameInput],
+    edges: &[MosaicEdge],
+    poses: &[Option<SimilarityTransform>],
+    component_ids: &[usize],
+    target_component_id: usize,
+    cluster: &[ExpansionPrediction],
+    component_delta: SimilarityTransform,
+) -> Option<ComponentPosePromotion> {
+    let candidates: Vec<_> = cluster
+        .iter()
+        .filter_map(|prediction| {
+            let edge = &edges[prediction.edge_index];
+            if !component_bridge_support_edge(edge) {
+                return None;
+            }
+            let transform_ab = transform_ab_for_component_bridge(
+                edge,
+                poses,
+                component_ids,
+                target_component_id,
+                component_delta,
+            )?;
+            let first = ridge_course_vectors(&frames[edge.a]);
+            let second = ridge_course_vectors(&frames[edge.b]);
+            let ridge_flow = ridge_flow_summary(&first, &second, transform_ab);
+            if !ridge_flow_promotes(&ridge_flow) {
+                return None;
+            }
+            Some(ComponentPosePromotion {
+                edge_index: prediction.edge_index,
+                transform_ab,
+                cluster_support: cluster.len(),
+                score: ridge_flow.weighted_support * 100.0
+                    + edge.score
+                    + f64::from(edge.inliers as u32) * 25.0,
+            })
+        })
+        .collect();
+    if candidates.len() < COMPONENT_BRIDGE_PROMOTE_MIN_RIDGE_FLOW_EDGES {
+        return None;
+    }
+    candidates
+        .into_iter()
+        .max_by(|left, right| left.score.total_cmp(&right.score))
+}
+
 fn component_pose_promotable_edge(edge: &MosaicEdge) -> bool {
     edge.inliers >= COMPONENT_POSE_PROMOTE_MIN_INLIERS
         && edge.average_hamming <= COMPONENT_POSE_PROMOTE_MAX_HAMMING
@@ -201,6 +349,24 @@ fn transform_ab_for_cluster_pose(
     } else {
         None
     }
+}
+
+fn transform_ab_for_component_bridge(
+    edge: &MosaicEdge,
+    poses: &[Option<SimilarityTransform>],
+    component_ids: &[usize],
+    target_component_id: usize,
+    component_delta: SimilarityTransform,
+) -> Option<SimilarityTransform> {
+    let mut pose_a = poses[edge.a]?;
+    let mut pose_b = poses[edge.b]?;
+    if component_ids[edge.a] == target_component_id {
+        pose_a = component_delta.compose(pose_a);
+    }
+    if component_ids[edge.b] == target_component_id {
+        pose_b = component_delta.compose(pose_b);
+    }
+    Some(pose_b.inverse().compose(pose_a))
 }
 
 fn ridge_flow_promotes(summary: &RidgeFlowSummary) -> bool {

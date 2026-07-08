@@ -13,7 +13,7 @@ mod gallery;
 mod markdown;
 
 use annotations::*;
-use depth_bands::depth_band_gallery_tiles;
+use depth_bands::contact_extreme_gallery_tiles;
 use descriptors::descriptor_gallery_tiles;
 use drawing::*;
 pub(super) use gallery::{
@@ -31,7 +31,7 @@ pub(super) fn write_frame_feature_visualizations(
 ) -> AppResult<FrameGallery> {
     let mut tiles = vec![gallery_tile_from_gray("Raw frame", &frame.raw)];
     if include_depth_band_visuals {
-        tiles.extend(depth_band_gallery_tiles(&frame.raw));
+        tiles.extend(contact_extreme_gallery_tiles(&frame.raw));
     }
     tiles.extend([
         gallery_tile_from_gray("Gabor", &frame.topology_gabor),

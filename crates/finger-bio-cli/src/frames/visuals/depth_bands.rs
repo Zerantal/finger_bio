@@ -1,18 +1,14 @@
-use super::{GalleryTile, GrayImage, gallery_tile_from_rgb};
+use std::collections::VecDeque;
 
-const DEPTH_BAND_CAPTIONS: [&str; 4] = [
-    "Depth band 1 darkest quartile",
-    "Depth band 2 lower-mid quartile",
-    "Depth band 3 upper-mid quartile",
-    "Depth band 4 brightest quartile",
-];
+use super::{
+    GalleryAnnotation, GalleryTile, GrayImage, LegendEntry, gallery_tile_from_rgb_with_annotations,
+};
 
-const CONTACT_EXTREME_CAPTIONS: [(&str, ContactExtreme); 6] = [
-    ("Contact peak 90th", ContactExtreme::Peak(0.90)),
-    ("Contact peak 95th", ContactExtreme::Peak(0.95)),
+const CONTACT_BLOB_MIN_AREA: usize = 4;
+const CONTACT_BLOB_COLOR: [u8; 3] = [244, 63, 94];
+
+const CONTACT_EXTREME_CAPTIONS: [(&str, ContactExtreme); 2] = [
     ("Contact peak 98th", ContactExtreme::Peak(0.98)),
-    ("Contact low 90th", ContactExtreme::Low(0.90)),
-    ("Contact low 95th", ContactExtreme::Low(0.95)),
     ("Contact low 98th", ContactExtreme::Low(0.98)),
 ];
 
@@ -22,68 +18,47 @@ enum ContactExtreme {
     Low(f64),
 }
 
-pub(super) fn depth_band_gallery_tiles(image: &GrayImage) -> Vec<GalleryTile> {
-    let thresholds = quartile_thresholds(image.pixels());
-    let mut tiles = DEPTH_BAND_CAPTIONS
+pub(super) fn contact_extreme_gallery_tiles(image: &GrayImage) -> Vec<GalleryTile> {
+    let mut sorted = image.pixels().to_vec();
+    sorted.sort_unstable();
+    CONTACT_EXTREME_CAPTIONS
         .into_iter()
-        .enumerate()
-        .map(|(band, caption)| {
-            gallery_tile_from_rgb(
+        .map(|(caption, extreme)| {
+            let mask = contact_extreme_mask(image.pixels(), &sorted, extreme);
+            gallery_tile_from_rgb_with_annotations(
                 caption,
                 image.width(),
                 image.height(),
-                depth_band_rgb(image.pixels(), thresholds, band),
+                contact_mask_rgb(&mask),
+                contact_blob_annotations(&mask, image.width(), image.height()),
+                vec![LegendEntry::new(
+                    CONTACT_BLOB_COLOR,
+                    "contact blob centroid",
+                )],
             )
         })
-        .collect::<Vec<_>>();
-    let mut sorted = image.pixels().to_vec();
-    sorted.sort_unstable();
-    tiles.extend(
-        CONTACT_EXTREME_CAPTIONS
-            .into_iter()
-            .map(|(caption, extreme)| {
-                gallery_tile_from_rgb(
-                    caption,
-                    image.width(),
-                    image.height(),
-                    contact_extreme_rgb(image.pixels(), &sorted, extreme),
-                )
-            }),
-    );
-    tiles
+        .collect()
 }
 
-fn depth_band_rgb(pixels: &[u8], thresholds: [u8; 3], band: usize) -> Vec<u8> {
-    let mut output = Vec::with_capacity(pixels.len() * 3);
-    for value in pixels {
-        let selected = match band {
-            0 => *value <= thresholds[0],
-            1 => thresholds[0] < *value && *value <= thresholds[1],
-            2 => thresholds[1] < *value && *value <= thresholds[2],
-            _ => thresholds[2] < *value,
-        };
-        if selected {
-            output.extend([0, 0, 0]);
-        } else {
-            output.extend([255, 255, 255]);
-        }
-    }
-    output
-}
-
-fn contact_extreme_rgb(pixels: &[u8], sorted: &[u8], extreme: ContactExtreme) -> Vec<u8> {
+fn contact_extreme_mask(pixels: &[u8], sorted: &[u8], extreme: ContactExtreme) -> Vec<bool> {
     let threshold = contact_extreme_threshold(sorted, extreme);
-    let mut output = Vec::with_capacity(pixels.len() * 3);
-    for value in pixels {
-        let selected = match extreme {
+    pixels
+        .iter()
+        .map(|value| match extreme {
             ContactExtreme::Peak(_) => *value >= threshold,
             ContactExtreme::Low(_) => *value <= threshold,
-        };
-        if selected {
-            output.extend([0, 0, 0]);
+        })
+        .collect()
+}
+
+fn contact_mask_rgb(mask: &[bool]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(mask.len() * 3);
+    for selected in mask {
+        output.extend(if *selected {
+            [0, 0, 0]
         } else {
-            output.extend([255, 255, 255]);
-        }
+            [255, 255, 255]
+        });
     }
     output
 }
@@ -98,22 +73,82 @@ fn contact_extreme_threshold(sorted: &[u8], extreme: ContactExtreme) -> u8 {
     }
 }
 
-fn quartile_thresholds(pixels: &[u8]) -> [u8; 3] {
-    if pixels.is_empty() {
-        return [0, 0, 0];
-    }
-    let mut sorted = pixels.to_vec();
-    sorted.sort_unstable();
-    [
-        percentile_nearest_rank(&sorted, 0.25),
-        percentile_nearest_rank(&sorted, 0.50),
-        percentile_nearest_rank(&sorted, 0.75),
-    ]
-}
-
 fn percentile_nearest_rank(sorted: &[u8], percentile: f64) -> u8 {
     let index = ((sorted.len() - 1) as f64 * percentile).round() as usize;
     sorted[index.min(sorted.len() - 1)]
+}
+
+fn contact_blob_annotations(mask: &[bool], width: usize, height: usize) -> Vec<GalleryAnnotation> {
+    let mut visited = vec![false; mask.len()];
+    let mut annotations = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let start = y * width + x;
+            if visited[start] || !mask[start] {
+                continue;
+            }
+            let blob = trace_blob(mask, width, height, start, &mut visited);
+            if blob.area < CONTACT_BLOB_MIN_AREA {
+                continue;
+            }
+            annotations.push(GalleryAnnotation::Circle {
+                x: blob.centroid_x,
+                y: blob.centroid_y,
+                radius: blob_radius(blob.area),
+                color: CONTACT_BLOB_COLOR,
+                width: 2,
+            });
+        }
+    }
+    annotations
+}
+
+fn blob_radius(area: usize) -> f64 {
+    ((area as f64 / std::f64::consts::PI).sqrt() + 1.5).clamp(3.0, 8.0)
+}
+
+struct ContactBlob {
+    area: usize,
+    centroid_x: f64,
+    centroid_y: f64,
+}
+
+fn trace_blob(
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    start: usize,
+    visited: &mut [bool],
+) -> ContactBlob {
+    let mut queue = VecDeque::from([start]);
+    visited[start] = true;
+    let mut area = 0usize;
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    while let Some(index) = queue.pop_front() {
+        let x = index % width;
+        let y = index / width;
+        area += 1;
+        sum_x += x as f64;
+        sum_y += y as f64;
+        for ny in y.saturating_sub(1)..=(y + 1).min(height.saturating_sub(1)) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(width.saturating_sub(1)) {
+                if nx == x && ny == y {
+                    continue;
+                }
+                let next = ny * width + nx;
+                if !visited[next] && mask[next] {
+                    visited[next] = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+    }
+    ContactBlob {
+        area,
+        centroid_x: sum_x / area as f64,
+        centroid_y: sum_y / area as f64,
+    }
 }
 
 #[cfg(test)]
@@ -121,18 +156,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quartile_thresholds_are_frame_relative() {
-        assert_eq!(quartile_thresholds(&[10, 20, 30, 40]), [20, 30, 30]);
-        assert_eq!(quartile_thresholds(&[100, 110, 120, 130]), [110, 120, 120]);
-    }
-
-    #[test]
     fn contact_extreme_thresholds_are_complementary_frame_percentiles() {
         let pixels = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-        assert_eq!(
-            contact_extreme_threshold(&pixels, ContactExtreme::Peak(0.90)),
-            90
-        );
         assert_eq!(
             contact_extreme_threshold(&pixels, ContactExtreme::Peak(0.98)),
             100
@@ -145,5 +170,16 @@ mod tests {
             contact_extreme_threshold(&pixels, ContactExtreme::Low(0.98)),
             0
         );
+    }
+
+    #[test]
+    fn contact_blob_annotations_ignore_tiny_components() {
+        let mask = vec![
+            true, true, false, false, false, //
+            true, true, false, true, false, //
+            false, false, false, false, false,
+        ];
+
+        assert_eq!(contact_blob_annotations(&mask, 5, 3).len(), 1);
     }
 }

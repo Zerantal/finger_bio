@@ -85,7 +85,7 @@ const CONTACT_BLOB_PROMOTE_MAX_HAMMING: f64 = 32.0;
 const CONTACT_BLOB_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
 const CONTACT_BLOB_PROMOTE_MIN_SPREAD: f64 = 8.0;
 const CONTACT_BLOB_PROMOTE_MIN_GEOMETRY: f64 = 60.0;
-const CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
+const CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 4.5;
 const CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 3.5;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
 
@@ -141,7 +141,7 @@ pub struct FrameStitchArgs {
     /// Manual overlap/transform CSV used only for evaluation reporting.
     #[arg(long)]
     ground_truth: Option<PathBuf>,
-    /// Include experimental per-frame percentile depth-band PNGs in descriptor galleries.
+    /// Include experimental 98th-percentile contact peak/low PNGs in descriptor galleries.
     #[arg(long)]
     depth_band_visuals: bool,
 }

@@ -3,7 +3,10 @@ use std::path::Path;
 
 use crate::image_output::{gray_to_rgb, save_rgb_png};
 
-use super::drawing::{draw_cross_rgb_fine, draw_rgb_arrow_fine, draw_rgb_line_fine, fill_rect_rgb};
+use super::drawing::{
+    draw_cross_rgb_fine, draw_rgb_arrow_fine, draw_rgb_circle_fine, draw_rgb_line_fine,
+    fill_rect_rgb,
+};
 use super::flow::write_frame_flow_png;
 use super::{AppResult, GrayImage};
 
@@ -50,6 +53,13 @@ pub(in crate::frames) enum GalleryAnnotation {
         y0: f64,
         x1: f64,
         y1: f64,
+        color: [u8; 3],
+        width: usize,
+    },
+    Circle {
+        x: f64,
+        y: f64,
+        radius: f64,
         color: [u8; 3],
         width: usize,
     },
@@ -271,6 +281,22 @@ fn draw_gallery_annotations(
                 map_y(y0),
                 map_x(x1),
                 map_y(y1),
+                line_width,
+                color,
+            ),
+            GalleryAnnotation::Circle {
+                x,
+                y,
+                radius,
+                color,
+                width: line_width,
+            } => draw_rgb_circle_fine(
+                pixels,
+                width,
+                height,
+                map_x(x),
+                map_y(y),
+                radius * scale as f64,
                 line_width,
                 color,
             ),

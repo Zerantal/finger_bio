@@ -64,6 +64,32 @@ pub(super) fn draw_rgb_arrow_fine(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn draw_rgb_circle_fine(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    line_width: usize,
+    color: [u8; 3],
+) {
+    const SEGMENTS: usize = 48;
+    let mut previous_x = center_x + radius;
+    let mut previous_y = center_y;
+    for segment in 1..=SEGMENTS {
+        let angle = std::f64::consts::TAU * segment as f64 / SEGMENTS as f64;
+        let x = center_x + radius * angle.cos();
+        let y = center_y + radius * angle.sin();
+        draw_rgb_line_fine(
+            pixels, width, height, previous_x, previous_y, x, y, line_width, color,
+        );
+        previous_x = x;
+        previous_y = y;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_rgb_line_fine(
     pixels: &mut [u8],
     width: usize,
