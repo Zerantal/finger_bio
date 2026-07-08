@@ -7,8 +7,7 @@ use super::skeleton::{
 };
 use super::topology_junctions::{
     SkeletonBranch, deduplicate_branch_directions, topology_bifurcation_analysis,
-    topology_bifurcation_events, topology_bifurcation_signature,
-    topology_missing_skeleton_junctions,
+    topology_bifurcation_signature,
 };
 use super::{
     RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind,
@@ -61,7 +60,7 @@ pub(super) fn extract_ridge_topology_with_orientation(
     let mut skeleton = skeletonize_binary(&evidence.hard_ridge, width, height);
     remove_small_skeleton_components(&mut skeleton, width, height, 4);
     prune_short_terminal_skeleton_branches(&mut skeleton, width, height, 5.0);
-    let (junction_candidates, mut junction_rejections) =
+    let (junction_candidates, junction_rejections) =
         topology_bifurcation_analysis(&skeleton, contact_confidence, width, height, false);
     let trace_junction_candidates = junction_candidates.clone();
     let endpoints =
@@ -74,37 +73,6 @@ pub(super) fn extract_ridge_topology_with_orientation(
         width,
         height,
     );
-    // The relaxed pass intentionally skeletonizes the broader dark Gabor
-    // ridge band instead of applying the stricter ridge-centre test. Weak
-    // bifurcation bridges can be visibly present in the Gabor image while
-    // failing the centre-minimum contrast test; those belong in soft topology
-    // as anomaly hypotheses rather than in the hard skeleton.
-    let mut relaxed_skeleton = skeletonize_binary(&evidence.relaxed_ridge, width, height);
-    remove_small_skeleton_components(&mut relaxed_skeleton, width, height, 4);
-    let relaxed_junction_candidates =
-        topology_bifurcation_events(&relaxed_skeleton, ridge_confidence, width, height, false);
-    let (missing_skeleton_junctions, missing_skeleton_rejections) =
-        topology_missing_skeleton_junctions(
-            &skeleton,
-            &evidence.relaxed_ridge,
-            ridge_confidence,
-            contact_confidence,
-            width,
-            height,
-            &junction_candidates,
-        );
-    junction_rejections.extend(missing_skeleton_rejections);
-    let mut soft_topology = soft_topology;
-    soft_topology.extend(soft_junction_events_from_relaxed_candidates(
-        &relaxed_junction_candidates,
-        &soft_topology,
-        &junction_candidates,
-    ));
-    soft_topology.extend(soft_junction_events_from_relaxed_candidates(
-        &missing_skeleton_junctions,
-        &soft_topology,
-        &junction_candidates,
-    ));
     let soft_topology = suppress_nearby_soft_events(soft_topology, 4.0);
     let mut events = hard_ending_events(
         &endpoints,
@@ -623,42 +591,6 @@ fn topology_line_evidence(
     } else {
         (uncertain_count / count, valley_count / count)
     }
-}
-
-pub(in crate::features) fn soft_junction_events_from_relaxed_candidates(
-    relaxed_candidates: &[RidgeTopologyEvent],
-    existing_soft: &[SoftTopologyEvent],
-    hard_candidates: &[RidgeTopologyEvent],
-) -> Vec<SoftTopologyEvent> {
-    relaxed_candidates
-        .iter()
-        .filter(|candidate| candidate.kind == RidgeTopologyKind::Bifurcation)
-        .filter(|candidate| candidate.directions.len() >= 3)
-        .filter(|candidate| {
-            !hard_candidates
-                .iter()
-                .any(|hard| (hard.x - candidate.x).hypot(hard.y - candidate.y) <= 3.0)
-        })
-        .filter(|candidate| {
-            !existing_soft
-                .iter()
-                .any(|soft| (soft.x - candidate.x).hypot(soft.y - candidate.y) <= 3.0)
-        })
-        .map(|candidate| SoftTopologyEvent {
-            kind: SoftTopologyKind::BranchAnomaly,
-            x: candidate.x,
-            y: candidate.y,
-            other_x: None,
-            other_y: None,
-            // Relaxed candidates are plausible anomaly descriptors, not hard
-            // topology. Keep their confidence deliberately below events
-            // supported by hard-skeleton endpoints.
-            confidence: candidate.confidence * 0.35,
-            directions: candidate.directions.clone(),
-            length: 0.0,
-            uncertainty_fraction: 1.0,
-        })
-        .collect()
 }
 
 fn suppress_nearby_soft_events(

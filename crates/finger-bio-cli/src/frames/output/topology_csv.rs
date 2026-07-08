@@ -143,7 +143,6 @@ pub(in crate::frames) fn soft_topology_kind_name(kind: SoftTopologyKind) -> &'st
     match kind {
         SoftTopologyKind::Continuation => "continuation",
         SoftTopologyKind::Junction => "junction",
-        SoftTopologyKind::BranchAnomaly => "branch_anomaly",
     }
 }
 

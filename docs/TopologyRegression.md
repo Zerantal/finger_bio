@@ -47,8 +47,8 @@ case_id,frame,kind,x,y,tolerance,expected,notes
   - `border`: a border-truncated endpoint must exist within tolerance.
   - `uncertain`: an uncertainty-truncated endpoint must exist within tolerance.
 
-For bifurcations, `soft` matches both soft `junction` and `branch_anomaly`
-events. For gaps, `soft` matches soft `continuation` events.
+For bifurcations, `soft` matches soft `junction` events. For gaps, `soft`
+matches soft `continuation` events.
 
 ## Private capture policy
 

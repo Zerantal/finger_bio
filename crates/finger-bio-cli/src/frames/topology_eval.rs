@@ -468,10 +468,6 @@ fn soft_event_matches_hard_kind(soft: SoftTopologyKind, hard: RidgeTopologyKind)
         (soft, hard),
         (SoftTopologyKind::Continuation, RidgeTopologyKind::Gap)
             | (SoftTopologyKind::Junction, RidgeTopologyKind::Bifurcation)
-            | (
-                SoftTopologyKind::BranchAnomaly,
-                RidgeTopologyKind::Bifurcation
-            )
     )
 }
 

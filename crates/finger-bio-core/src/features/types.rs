@@ -234,8 +234,6 @@ pub enum TopologyJunctionRejectionReason {
     NearBoundary,
     InsufficientSustainedBranches,
     InvalidBranchGeometry,
-    MissingSkeletonJunction,
-    BorderTruncatedJunction,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -276,7 +274,6 @@ pub struct RidgeTopologyEndpoint {
 pub enum SoftTopologyKind {
     Continuation,
     Junction,
-    BranchAnomaly,
 }
 
 #[derive(Clone, Debug, PartialEq)]

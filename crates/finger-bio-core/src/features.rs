@@ -656,32 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn relaxed_bifurcation_candidate_becomes_branch_anomaly() {
-        let candidate = RidgeTopologyEvent {
-            kind: RidgeTopologyKind::Bifurcation,
-            x: 10.0,
-            y: 12.0,
-            other_x: None,
-            other_y: None,
-            confidence: 0.8,
-            boundary_distance: 8.0,
-            directions: vec![PI, 0.0, -45.0_f64.to_radians()],
-            gap_length: None,
-        };
-
-        let soft = soft_junction_events_from_relaxed_candidates(&[candidate.clone()], &[], &[]);
-
-        assert_eq!(soft.len(), 1);
-        assert_eq!(soft[0].kind, SoftTopologyKind::BranchAnomaly);
-        assert_eq!(soft[0].directions.len(), 3);
-        assert!(soft[0].confidence < candidate.confidence);
-
-        let suppressed =
-            soft_junction_events_from_relaxed_candidates(&[candidate.clone()], &[], &[candidate]);
-        assert!(suppressed.is_empty());
-    }
-
-    #[test]
     fn soft_continuation_requires_uncertainty_instead_of_a_clear_valley() {
         let width = 17;
         let height = 17;

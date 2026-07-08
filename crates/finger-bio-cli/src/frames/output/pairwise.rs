@@ -120,8 +120,6 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
         "bifurcation_support",
         "gap_support",
         "ordinary_endpoint_support",
-        "candidate_bifurcation_support",
-        "candidate_bifurcation_weighted_support",
         "border_endpoint_matches",
         "uncertain_endpoint_matches",
         "mean_position_error",
@@ -155,14 +153,6 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
             45.0_f64.to_radians(),
             35.0_f64.to_radians(),
         );
-        let candidate_bifurcation_support = candidate_bifurcation_transform_support(
-            &frames[edge.a].topology_soft,
-            &frames[edge.a].topology,
-            &frames[edge.b].topology_soft,
-            &frames[edge.b].topology,
-            edge.transform_ab,
-            5.0,
-        );
         let topology_weighted = topology_weighted_support(
             hard_support.ending,
             hard_support.bifurcation,
@@ -173,7 +163,7 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
             topology_weighted,
             anchor_support.weighted_support,
             config,
-        ) + candidate_bifurcation_support.weighted_support;
+        );
         writer.write_record([
             frame_name(edge.a),
             frame_name(edge.b),
@@ -190,10 +180,6 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
             hard_support.bifurcation.to_string(),
             hard_support.gap.to_string(),
             endpoint_support.ordinary_support.to_string(),
-            candidate_bifurcation_support
-                .branch_anomaly_support
-                .to_string(),
-            format!("{:.4}", candidate_bifurcation_support.weighted_support),
             endpoint_support.border_matches.to_string(),
             endpoint_support.uncertain_matches.to_string(),
             format!("{:.2}", hard_support.mean_position_error),

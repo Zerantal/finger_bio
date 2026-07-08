@@ -310,8 +310,6 @@ fn low_inlier_topology_promotion_has_anchor_diversity(
     !ambiguous_low_inlier_topology_promotion(edge, candidate)
         || candidate.stats.anchor_descriptor_matches
             >= AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_ANCHOR_MATCHES
-        || (candidate.stats.anchor_descriptor_matches >= 1
-            && candidate.stats.candidate_bifurcation_support >= 1)
 }
 
 fn high_overlap_low_inlier_topology_promotion_has_neighbor_support(
@@ -379,14 +377,6 @@ mod tests {
     }
 
     fn promotion_candidate(inliers: usize, anchor_matches: usize) -> TopologyPromotionCandidate {
-        promotion_candidate_with_candidate_bifurcations(inliers, anchor_matches, 0)
-    }
-
-    fn promotion_candidate_with_candidate_bifurcations(
-        inliers: usize,
-        anchor_matches: usize,
-        candidate_bifurcations: usize,
-    ) -> TopologyPromotionCandidate {
         TopologyPromotionCandidate {
             transform: SimilarityTransform::IDENTITY,
             stats: TopologyHypothesisStats {
@@ -394,7 +384,6 @@ mod tests {
                 topology_combined_weighted_support: 6.0,
                 anchor_descriptor_matches: anchor_matches,
                 anchor_descriptor_weighted_support: 0.5,
-                candidate_bifurcation_support: candidate_bifurcations,
                 ..TopologyHypothesisStats::default()
             },
             inliers,
@@ -425,14 +414,6 @@ mod tests {
     fn ambiguous_low_inlier_topology_promotion_accepts_two_anchor_matches() {
         let edge = descriptor_edge(4, 0);
         let candidate = promotion_candidate(4, 2);
-
-        assert!(combined_topology_ambiguity_gate(&edge, &candidate));
-    }
-
-    #[test]
-    fn ambiguous_low_inlier_topology_promotion_accepts_anchor_plus_candidate_bifurcation() {
-        let edge = descriptor_edge(4, 0);
-        let candidate = promotion_candidate_with_candidate_bifurcations(4, 1, 1);
 
         assert!(combined_topology_ambiguity_gate(&edge, &candidate));
     }

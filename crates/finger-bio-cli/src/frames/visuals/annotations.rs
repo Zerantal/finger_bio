@@ -85,7 +85,6 @@ pub(super) fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<Gal
         let color = match event.kind {
             SoftTopologyKind::Continuation => [74, 222, 128],
             SoftTopologyKind::Junction => [232, 121, 249],
-            SoftTopologyKind::BranchAnomaly => [250, 204, 21],
         };
         if let (Some(other_x), Some(other_y)) = (event.other_x, event.other_y) {
             annotations.push(GalleryAnnotation::Line {
@@ -200,7 +199,7 @@ fn topology_direction_length(kind: RidgeTopologyKind) -> f64 {
 fn soft_topology_direction_length(kind: SoftTopologyKind) -> f64 {
     match kind {
         SoftTopologyKind::Continuation => 10.0,
-        SoftTopologyKind::Junction | SoftTopologyKind::BranchAnomaly => 12.0,
+        SoftTopologyKind::Junction => 12.0,
     }
 }
 

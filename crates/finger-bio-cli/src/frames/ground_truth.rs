@@ -184,8 +184,6 @@ fn write_ground_truth_pairwise_csv(
         "topology_combined_weighted_support",
         "anchor_descriptor_matches",
         "anchor_descriptor_weighted_support",
-        "candidate_bifurcation_support",
-        "candidate_bifurcation_weighted_support",
         "manual_contact_blob_matches",
         "manual_contact_blob_weighted_support",
         "manual_contact_blob_mean_anchor_error",
@@ -273,12 +271,6 @@ fn write_ground_truth_pairwise_csv(
             }),
             stats.as_ref().map_or(String::new(), |stats| {
                 format!("{:.4}", stats.anchor_descriptor_weighted_support)
-            }),
-            stats.as_ref().map_or(String::new(), |stats| {
-                stats.candidate_bifurcation_support.to_string()
-            }),
-            stats.as_ref().map_or(String::new(), |stats| {
-                format!("{:.4}", stats.candidate_bifurcation_weighted_support)
             }),
             contact_summary.matches.to_string(),
             format!("{:.4}", contact_summary.weighted_support),

@@ -69,11 +69,9 @@ This makes it possible to compare valley-like and ridge-like topology channels
 without changing descriptor matching.
 
 Soft topology is deliberately weaker evidence. It records continuations across
-uncertain breaks, uncertain junctions, and `branch_anomaly` events found from
-relaxed-skeleton junction candidates that are not accepted as hard topology.
-`branch_anomaly` events are exported and drawn so we can study repeatability,
-but they are excluded from the current soft-support score used in pairwise
-hypothesis diagnostics.
+uncertain breaks and uncertain junctions. The earlier relaxed-skeleton branch
+anomaly path was removed because it mostly produced border/contact noise and did
+not add useful match evidence.
 
 ## Real captured frame stitching
 
