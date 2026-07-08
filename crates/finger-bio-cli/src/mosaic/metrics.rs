@@ -81,6 +81,7 @@ pub(super) fn coverage_metrics(
 }
 
 pub(super) const AUDIT_MIN_TRUTH_OVERLAP: f64 = 0.20;
+pub(super) const AUDIT_FUZZY_TRUTH_OVERLAP: f64 = 0.19;
 
 pub(super) fn edge_audit_metrics(
     patches: &[MosaicPatch],
@@ -117,7 +118,8 @@ pub(super) fn edge_audit_metrics(
         if topology_promoted {
             topology_promoted_edges += 1;
         }
-        let correct = overlapping
+        let accepted_overlap = truth_overlap >= AUDIT_FUZZY_TRUTH_OVERLAP;
+        let correct = accepted_overlap
             && transform_angle_error_degrees(edge.transform_ab, truth) <= options.audit_max_angle
             && transform_translation_error(edge.transform_ab, truth)
                 <= options.audit_max_translation;

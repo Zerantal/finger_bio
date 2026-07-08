@@ -175,8 +175,21 @@ pub(in crate::frames) fn write_frame_report(
         .map(|frame| frame.foreground_coverage)
         .sum::<f64>()
         / frames.len().max(1) as f64;
+    let contact_blob_promoted = edges
+        .iter()
+        .filter(|edge| {
+            edge.accepted
+                && edge.provisional
+                && contact_blob_support_promotable(&contact_blob_support_summary(
+                    frames,
+                    edge.a,
+                    edge.b,
+                    edge.transform_ab,
+                ))
+        })
+        .count();
     let mut report = format!(
-        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\nmosaic_render_scale: {}x\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- ridge-course-vectors.csv\n- ground-truth-pairwise.csv (when --ground-truth is provided)\n- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n- ground-truth-report.md (when --ground-truth is provided)\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-layers.tiff\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nMosaic images are rendered on an upscaled diagnostic canvas with bilinear sampling for frame intensities and nearest-neighbour sampling for foreground masks. This improves visual quality only; descriptor matching and edge acceptance use the original frame geometry. `mosaic-layers.tiff` stores each placed raw-frame mosaic layer as a transparent RGBA TIFF page for inspection in image editors such as GIMP.\n\nTopology confirmation can promote a descriptor-only edge only when descriptor geometry is already sane and hard topology / hard-topology anchored ridge-flow descriptors agree. The stricter default path requires at least two anchored ridge-flow descriptor matches including one bifurcation; `--enable-combined-topology-promotion` enables an experimental combined hard-topology plus anchor-flow score gate. Source pixels are not used for pair acceptance.\n\nIf `--ground-truth` is supplied, manual patch-pair offsets are used only for reporting in `ground-truth-*` outputs; they do not affect matching, acceptance, or placement.\n",
+        "FT9201 frame stitch report\n=========================\n\nevidence_mode: {}\ntopology_polarity: {}\npatch_size: {}x{}\nmosaic_render_scale: {}x\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\ncontact_blob_promoted_edges: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\nmean_foreground_coverage: {:.4}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- hypothesis-pairwise.csv\n- hypothesis-inliers.csv\n- topology-events.csv\n- topology-endpoints.csv\n- topology-soft.csv\n- topology-junctions.csv\n- topology-rejections.csv\n- topology-trace-junctions.csv\n- topology-pairwise.csv\n- ridge-course-vectors.csv\n- ground-truth-pairwise.csv (when --ground-truth is provided)\n- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n- ground-truth-report.md (when --ground-truth is provided)\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n- mosaic.pgm\n- mosaic-layers.tiff\n- mosaic-normalized.pgm\n- mosaic-gabor.pgm\n\nMosaic images are rendered on an upscaled diagnostic canvas with bilinear sampling for frame intensities and nearest-neighbour sampling for foreground masks. This improves visual quality only; descriptor matching and edge acceptance use the original frame geometry. `mosaic-layers.tiff` stores each placed raw-frame mosaic layer as a transparent RGBA TIFF page for inspection in image editors such as GIMP.\n\nTopology confirmation can promote a descriptor-only edge only when descriptor geometry is already sane and hard topology / hard-topology anchored ridge-flow descriptors agree. The stricter default path requires at least two anchored ridge-flow descriptor matches including one bifurcation; `--enable-combined-topology-promotion` enables an experimental combined hard-topology plus anchor-flow score gate. `--enable-contact-blob-promotion` enables an experimental near-miss descriptor-geometry gate using anchor-relative contact-blob constellations; promoted edges are marked provisional. Source pixels are not used for pair acceptance except by this explicit contact-blob experiment.\n\nIf `--ground-truth` is supplied, manual patch-pair offsets are used only for reporting in `ground-truth-*` outputs; they do not affect matching, acceptance, or placement.\n",
         if edges
             .first()
             .is_some_and(|edge| edge.evidence_kind == EdgeEvidenceKind::ImageAssisted)
@@ -202,6 +215,7 @@ pub(in crate::frames) fn write_frame_report(
             .iter()
             .filter(|edge| edge.topology_anchor_confirmed)
             .count(),
+        contact_blob_promoted,
         edges.iter().filter(|edge| edge.provisional).count(),
         edges.iter().filter(|edge| edge.cycle_confirmed).count(),
         edges.iter().filter(|edge| edge.expanded).count(),

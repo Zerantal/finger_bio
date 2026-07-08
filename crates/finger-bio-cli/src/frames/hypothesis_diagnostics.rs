@@ -57,6 +57,12 @@ pub(super) fn write_frame_hypothesis_csv(
         "soft_weighted_support",
         "mean_soft_position_error",
         "mean_soft_direction_error_deg",
+        "contact_blob_matches",
+        "contact_blob_weighted_support",
+        "contact_blob_mean_anchor_error",
+        "contact_blob_mean_relative_error",
+        "contact_blob_mean_orientation_error_deg",
+        "contact_blob_promotable",
     ])?;
     let mut inliers_writer = csv::Writer::from_path(output_dir.join("hypothesis-inliers.csv"))?;
     inliers_writer.write_record([
@@ -170,6 +176,8 @@ pub(super) fn write_frame_hypothesis_csv(
                 anchor_support.weighted_support,
                 config,
             );
+            let contact_support =
+                contact_blob_support_summary(frames, edge.a, edge.b, hypothesis.transform);
             hypotheses_writer.write_record([
                 frame_name(edge.a),
                 frame_name(edge.b),
@@ -220,6 +228,12 @@ pub(super) fn write_frame_hypothesis_csv(
                 format!("{:.4}", soft_support.weighted_support),
                 format!("{:.2}", soft_support.mean_position_error),
                 format!("{:.2}", soft_support.mean_direction_error_degrees),
+                contact_support.matches.to_string(),
+                format!("{:.4}", contact_support.weighted_support),
+                finite_or_blank(contact_support.mean_anchor_error),
+                finite_or_blank(contact_support.mean_relative_error),
+                finite_or_blank(contact_support.mean_orientation_error_degrees),
+                yes_no(contact_blob_support_promotable(&contact_support)).to_owned(),
             ])?;
             for (match_index, soft_match) in soft_support.matches.iter().enumerate() {
                 soft_matches_writer.write_record([
@@ -480,6 +494,14 @@ fn transform_similarity_error(first: SimilarityTransform, second: SimilarityTran
         .abs();
     let translation_error = (first.tx - second.tx).hypot(first.ty - second.ty);
     angle_error + translation_error
+}
+
+fn finite_or_blank(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:.2}")
+    } else {
+        String::new()
+    }
 }
 
 fn append_hypothesis_inliers(

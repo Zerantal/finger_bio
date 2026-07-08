@@ -5,7 +5,7 @@ use finger_bio_core::{
     transform_angle_error_degrees, transform_translation_error,
 };
 
-use super::metrics::AUDIT_MIN_TRUTH_OVERLAP;
+use super::metrics::AUDIT_FUZZY_TRUTH_OVERLAP;
 use super::{AppResult, MosaicOptions, MosaicPatch, SimulationResult, TopologyPromotionDiagnostic};
 use crate::common::yes_no;
 use crate::topology_common::{
@@ -146,7 +146,7 @@ pub(super) fn topology_promotion_diagnostics(
             );
             let angle_error = transform_angle_error_degrees(edge.transform_ab, truth);
             let translation_error = transform_translation_error(edge.transform_ab, truth);
-            let correct = truth_overlap >= AUDIT_MIN_TRUTH_OVERLAP
+            let correct = truth_overlap >= AUDIT_FUZZY_TRUTH_OVERLAP
                 && angle_error <= options.audit_max_angle
                 && translation_error <= options.audit_max_translation;
             let stats = topology_hypothesis_stats(

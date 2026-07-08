@@ -245,6 +245,12 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
         "neighbor_total",
         "geometry_score",
         "score",
+        "contact_blob_matches",
+        "contact_blob_weighted_support",
+        "contact_blob_mean_anchor_error",
+        "contact_blob_mean_relative_error",
+        "contact_blob_mean_orientation_error_deg",
+        "contact_blob_promotable",
         "angle_deg",
         "tx",
         "ty",
@@ -255,6 +261,8 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
         } else {
             0
         };
+        let contact_support =
+            contact_blob_support_summary(frames, edge.a, edge.b, edge.transform_ab);
         writer.write_record([
             frame_name(edge.a),
             frame_name(edge.b),
@@ -290,6 +298,12 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
             edge.neighbor_total.to_string(),
             format!("{:.2}", edge.geometry_score),
             format!("{:.2}", edge.score),
+            contact_support.matches.to_string(),
+            format!("{:.4}", contact_support.weighted_support),
+            finite_or_blank(contact_support.mean_anchor_error),
+            finite_or_blank(contact_support.mean_relative_error),
+            finite_or_blank(contact_support.mean_orientation_error_degrees),
+            yes_no(contact_blob_support_promotable(&contact_support)).to_owned(),
             format!("{:.2}", edge.transform_ab.angle.to_degrees()),
             format!("{:.2}", edge.transform_ab.tx),
             format!("{:.2}", edge.transform_ab.ty),
@@ -297,4 +311,12 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
     }
     writer.flush()?;
     Ok(())
+}
+
+fn finite_or_blank(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:.2}")
+    } else {
+        String::new()
+    }
 }

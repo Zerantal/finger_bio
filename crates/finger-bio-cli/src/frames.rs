@@ -80,6 +80,13 @@ const TOPOLOGY_ANCHOR_PROMOTE_MIN_GEOMETRY: f64 = 40.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR: f64 = 0.25;
 const TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 1.5;
+const CONTACT_BLOB_PROMOTE_MIN_INLIERS: usize = 4;
+const CONTACT_BLOB_PROMOTE_MAX_HAMMING: f64 = 32.0;
+const CONTACT_BLOB_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
+const CONTACT_BLOB_PROMOTE_MIN_SPREAD: f64 = 8.0;
+const CONTACT_BLOB_PROMOTE_MIN_GEOMETRY: f64 = 60.0;
+const CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
+const CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 3.5;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
 
 fn topology_polarity_name(value: TopologyPolarity) -> &'static str {
@@ -124,6 +131,10 @@ pub struct FrameStitchArgs {
     /// support to promote otherwise rejected descriptor-only edges.
     #[arg(long)]
     enable_combined_topology_promotion: bool,
+    /// Experimental: allow anchor-relative contact-blob constellations to
+    /// promote near-miss descriptor geometry edges.
+    #[arg(long)]
+    enable_contact_blob_promotion: bool,
     /// Path to TOML configuration file with measurement and acceptance parameters.
     #[arg(long)]
     params: Option<PathBuf>,
@@ -233,6 +244,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         &params,
         arguments.image_assisted,
         arguments.enable_combined_topology_promotion,
+        arguments.enable_contact_blob_promotion,
         topology_polarity,
         arguments.ground_truth.as_deref(),
         arguments.depth_band_visuals,
@@ -265,6 +277,7 @@ fn write_frame_stitch(
     params: &StitchParams,
     image_assisted: bool,
     enable_combined_topology_promotion: bool,
+    enable_contact_blob_promotion: bool,
     topology_polarity: TopologyPolarity,
     ground_truth: Option<&Path>,
     depth_band_visuals: bool,
@@ -332,6 +345,9 @@ fn write_frame_stitch(
             measurement,
             topology_promotion_config(),
         );
+    }
+    if enable_contact_blob_promotion {
+        apply_contact_blob_corroboration(frames, &mut edges);
     }
     write_frame_acceptance_diagnostics(
         output_dir,
@@ -484,6 +500,32 @@ fn topology_anchor_support_promotes(
             <= TOPOLOGY_ANCHOR_PROMOTE_MAX_DIRECTION_ERROR_DEGREES
         && support.mean_descriptor_distance_degrees
             <= TOPOLOGY_ANCHOR_PROMOTE_MAX_DESCRIPTOR_DISTANCE_DEGREES
+}
+
+fn apply_contact_blob_corroboration(frames: &[FrameInput], edges: &mut [MosaicEdge]) {
+    for edge in edges {
+        if !contact_blob_corroboration_candidate(edge) {
+            continue;
+        }
+        let support = contact_blob_support_summary(frames, edge.a, edge.b, edge.transform_ab);
+        if contact_blob_support_promotable(&support) {
+            edge.accepted = true;
+            edge.provisional = true;
+            edge.promotion_support = support.matches;
+        }
+    }
+}
+
+fn contact_blob_corroboration_candidate(edge: &MosaicEdge) -> bool {
+    edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
+        && !edge.accepted
+        && edge.inliers >= CONTACT_BLOB_PROMOTE_MIN_INLIERS
+        && edge.average_hamming <= CONTACT_BLOB_PROMOTE_MAX_HAMMING
+        && edge.residual_rms <= CONTACT_BLOB_PROMOTE_MAX_RESIDUAL
+        && edge.inlier_spread >= CONTACT_BLOB_PROMOTE_MIN_SPREAD
+        && edge.geometry_score >= CONTACT_BLOB_PROMOTE_MIN_GEOMETRY
+        && edge.orientation_rms_degrees <= CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
+        && edge.pair_distance_rms <= CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS
 }
 
 fn topology_junction_rejection_reason_name(

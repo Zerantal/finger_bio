@@ -97,6 +97,19 @@ pub(in crate::frames) struct ContactBlobSupportSummary {
     pub(in crate::frames) mean_area_ratio: f64,
 }
 
+pub(in crate::frames) fn contact_blob_support_promotable(
+    summary: &ContactBlobSupportSummary,
+) -> bool {
+    summary.matches >= 3
+        && summary.weighted_support >= 0.50
+        && summary.mean_anchor_error.is_finite()
+        && summary.mean_anchor_error <= 3.50
+        && summary.mean_relative_error.is_finite()
+        && summary.mean_relative_error <= 2.50
+        && summary.mean_orientation_error_degrees.is_finite()
+        && summary.mean_orientation_error_degrees <= 8.0
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct ContactBlobMatch {
     first: usize,

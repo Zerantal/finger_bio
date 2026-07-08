@@ -23,8 +23,10 @@ use rand::prelude::*;
 use rand_distr::{Distribution, Normal};
 
 mod benchmark;
+mod contact_blobs;
 mod metrics;
 mod output;
+mod ridge_refinement;
 mod sampling;
 mod simulation;
 mod sources;
@@ -34,8 +36,10 @@ mod visuals;
 
 use benchmark::*;
 pub use benchmark::{run_baseline_compare_command, run_benchmark_command};
+use contact_blobs::*;
 use metrics::*;
 use output::*;
+use ridge_refinement::*;
 #[cfg(test)]
 use sampling::grid_centers;
 use simulation::*;
@@ -351,6 +355,7 @@ mod tests {
             descriptor_mode: DescriptorChoice::Random,
             image_assisted: false,
             enable_combined_topology_promotion: false,
+            enable_contact_blob_promotion: false,
             patch_order_seed: None,
             min_response_pct: 75.0,
             min_coherence: 0.18,

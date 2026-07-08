@@ -83,6 +83,10 @@ pub struct MosaicOptions {
     /// support to promote otherwise rejected descriptor-only edges.
     #[arg(long)]
     pub(super) enable_combined_topology_promotion: bool,
+    /// Experimental: allow anchor-relative contact-blob constellations to
+    /// promote near-miss descriptor geometry edges.
+    #[arg(long)]
+    pub(super) enable_contact_blob_promotion: bool,
     /// Deterministically permute sampled patches before stitching.
     #[arg(long)]
     pub(super) patch_order_seed: Option<u64>,
@@ -390,12 +394,36 @@ pub(super) struct MosaicPatch {
 pub(super) struct SimulationResult {
     pub(super) patches: Vec<MosaicPatch>,
     pub(super) edges: Vec<MosaicEdge>,
+    pub(super) contact_blob_promotion_audit: Vec<ContactBlobPromotionAudit>,
     pub(super) poses: Vec<Option<SimilarityTransform>>,
     pub(super) ground_truth: Vec<SimilarityTransform>,
     pub(super) coverage: CoverageMetrics,
     pub(super) edge_audit: EdgeAuditMetrics,
     pub(super) graph_signature: u64,
     pub(super) runtime_seconds: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ContactBlobPromotionAudit {
+    pub(super) promoted: bool,
+    pub(super) refinement_attempted: bool,
+    pub(super) refinement_rejection_reason: String,
+    pub(super) angle_refined: bool,
+    pub(super) ridge_samples: usize,
+    pub(super) ridge_weight: f64,
+    pub(super) raw_correction_degrees: f64,
+    pub(super) applied_correction_degrees: f64,
+    pub(super) rms_before_degrees: f64,
+    pub(super) rms_after_degrees: f64,
+    pub(super) support_matches_before: usize,
+    pub(super) support_matches_after: usize,
+    pub(super) weighted_support_before: f64,
+    pub(super) weighted_support_after: f64,
+    pub(super) refined_support_matches: usize,
+    pub(super) refined_weighted_support: f64,
+    pub(super) refined_mean_anchor_error: f64,
+    pub(super) refined_mean_relative_error: f64,
+    pub(super) refined_mean_orientation_error_degrees: f64,
 }
 
 #[derive(Clone)]

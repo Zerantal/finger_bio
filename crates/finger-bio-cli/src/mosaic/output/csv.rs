@@ -57,17 +57,26 @@ pub(in crate::mosaic) fn write_patches_csv(
     Ok(())
 }
 
+fn finite_or_blank(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value:.2}")
+    } else {
+        String::new()
+    }
+}
+
 pub(in crate::mosaic) fn write_edges_csv(
     output: &Path,
     result: &SimulationResult,
 ) -> AppResult<()> {
     let (_, ids) = component_map(result.patches.len(), &result.edges);
-    let mut edges: Vec<_> = result.edges.iter().collect();
+    let mut edges: Vec<_> = result.edges.iter().enumerate().collect();
     edges.sort_by(|left, right| {
         right
+            .1
             .accepted
-            .cmp(&left.accepted)
-            .then_with(|| right.score.total_cmp(&left.score))
+            .cmp(&left.1.accepted)
+            .then_with(|| right.1.score.total_cmp(&left.1.score))
     });
     let mut writer = ::csv::Writer::from_path(output.join("pairwise-matches.csv"))?;
     writer.write_record([
@@ -104,6 +113,40 @@ pub(in crate::mosaic) fn write_edges_csv(
         "neighbor_total",
         "geometry_score",
         "score",
+        "contact_blob_matches",
+        "contact_blob_weighted_support",
+        "contact_blob_mean_anchor_error",
+        "contact_blob_mean_relative_error",
+        "contact_blob_mean_orientation_error_deg",
+        "contact_blob_promotable",
+        "contact_blob_promotion_applied",
+        "contact_blob_refine_attempted",
+        "contact_blob_refine_rejection_reason",
+        "contact_blob_angle_refined",
+        "contact_blob_refine_ridge_samples",
+        "contact_blob_refine_ridge_weight",
+        "contact_blob_refine_raw_correction_deg",
+        "contact_blob_refine_applied_correction_deg",
+        "contact_blob_refine_rms_before_deg",
+        "contact_blob_refine_rms_after_deg",
+        "contact_blob_refine_support_matches_before",
+        "contact_blob_refine_support_matches_after",
+        "contact_blob_refine_weighted_support_before",
+        "contact_blob_refine_weighted_support_after",
+        "contact_blob_refined_support_matches",
+        "contact_blob_refined_weighted_support",
+        "contact_blob_refined_anchor_error",
+        "contact_blob_refined_relative_error",
+        "contact_blob_refined_orientation_error_deg",
+        "ridge_angle_samples",
+        "ridge_angle_weight",
+        "ridge_angle_raw_correction_deg",
+        "ridge_angle_applied_correction_deg",
+        "ridge_angle_rms_before_deg",
+        "ridge_angle_rms_after_deg",
+        "ridge_refined_angle_deg",
+        "ridge_refined_gt_angle_error_deg",
+        "ridge_refined_gt_translation_error",
         "angle_deg",
         "tx",
         "ty",
@@ -111,10 +154,11 @@ pub(in crate::mosaic) fn write_edges_csv(
         "gt_angle_error_deg",
         "gt_translation_error",
     ])?;
-    for edge in edges {
+    for (edge_index, edge) in edges {
         let truth = result.ground_truth[edge.b]
             .inverse()
             .compose(result.ground_truth[edge.a]);
+        let promotion_audit = &result.contact_blob_promotion_audit[edge_index];
         let component = if edge.accepted && ids[edge.a] == ids[edge.b] {
             ids[edge.a]
         } else {
@@ -126,6 +170,10 @@ pub(in crate::mosaic) fn write_edges_csv(
             truth,
             2,
         );
+        let contact_support =
+            contact_blob_support_summary(&result.patches, edge.a, edge.b, edge.transform_ab);
+        let ridge_refinement =
+            ridge_angle_refinement(&result.patches, edge.a, edge.b, edge.transform_ab);
         writer.write_record([
             result.patches[edge.a].raw.name.clone(),
             result.patches[edge.b].raw.name.clone(),
@@ -160,6 +208,53 @@ pub(in crate::mosaic) fn write_edges_csv(
             edge.neighbor_total.to_string(),
             format!("{:.2}", edge.geometry_score),
             format!("{:.2}", edge.score),
+            contact_support.matches.to_string(),
+            format!("{:.4}", contact_support.weighted_support),
+            finite_or_blank(contact_support.mean_anchor_error),
+            finite_or_blank(contact_support.mean_relative_error),
+            finite_or_blank(contact_support.mean_orientation_error_degrees),
+            yes_no(contact_blob_support_promotable(&contact_support)).to_owned(),
+            yes_no(promotion_audit.promoted).to_owned(),
+            yes_no(promotion_audit.refinement_attempted).to_owned(),
+            if promotion_audit.refinement_attempted {
+                promotion_audit.refinement_rejection_reason.clone()
+            } else {
+                "not_promoted".to_owned()
+            },
+            yes_no(promotion_audit.angle_refined).to_owned(),
+            promotion_audit.ridge_samples.to_string(),
+            format!("{:.4}", promotion_audit.ridge_weight),
+            finite_or_blank(promotion_audit.raw_correction_degrees),
+            finite_or_blank(promotion_audit.applied_correction_degrees),
+            finite_or_blank(promotion_audit.rms_before_degrees),
+            finite_or_blank(promotion_audit.rms_after_degrees),
+            promotion_audit.support_matches_before.to_string(),
+            promotion_audit.support_matches_after.to_string(),
+            format!("{:.4}", promotion_audit.weighted_support_before),
+            format!("{:.4}", promotion_audit.weighted_support_after),
+            promotion_audit.refined_support_matches.to_string(),
+            format!("{:.4}", promotion_audit.refined_weighted_support),
+            finite_or_blank(promotion_audit.refined_mean_anchor_error),
+            finite_or_blank(promotion_audit.refined_mean_relative_error),
+            finite_or_blank(promotion_audit.refined_mean_orientation_error_degrees),
+            ridge_refinement.samples.to_string(),
+            format!("{:.4}", ridge_refinement.weight),
+            format!("{:.2}", ridge_refinement.raw_correction.to_degrees()),
+            format!("{:.2}", ridge_refinement.applied_correction.to_degrees()),
+            finite_or_blank(ridge_refinement.rms_before.to_degrees()),
+            finite_or_blank(ridge_refinement.rms_after.to_degrees()),
+            format!(
+                "{:.2}",
+                ridge_refinement.refined_transform.angle.to_degrees()
+            ),
+            format!(
+                "{:.2}",
+                transform_angle_error_degrees(ridge_refinement.refined_transform, truth)
+            ),
+            format!(
+                "{:.2}",
+                transform_translation_error(ridge_refinement.refined_transform, truth)
+            ),
             format!("{:.2}", edge.transform_ab.angle.to_degrees()),
             format!("{:.2}", edge.transform_ab.tx),
             format!("{:.2}", edge.transform_ab.ty),

@@ -14,6 +14,7 @@ use rand::prelude::*;
 use rayon::prelude::*;
 
 use super::AppResult;
+use super::contact_blobs::apply_contact_blob_promotion;
 use super::metrics::{coverage_metrics, edge_audit_metrics};
 use super::output::{
     render_mosaic, write_edges_csv, write_patch_corpus, write_patches_csv, write_report,
@@ -23,7 +24,7 @@ use super::sources::{choose_source, discover_sources, load_source};
 use super::topology_diagnostics::{
     mosaic_topology_evidence, write_topology_promotion_diagnostics_csv,
 };
-use super::types::{MosaicOptions, MosaicPatch, SimulationResult};
+use super::types::{ContactBlobPromotionAudit, MosaicOptions, MosaicPatch, SimulationResult};
 use super::visuals::write_feature_visualizations;
 use crate::topology_common::topology_promotion_config;
 
@@ -143,6 +144,10 @@ pub(super) fn run_simulation(
             topology_promotion_config(),
         );
     }
+    let mut contact_blob_promotion_audit = vec![ContactBlobPromotionAudit::default(); edges.len()];
+    if options.enable_contact_blob_promotion {
+        apply_contact_blob_promotion(&patches, &mut edges, &mut contact_blob_promotion_audit);
+    }
     let ground_truth: Vec<_> = patches
         .iter()
         .map(|patch| patch_to_source_transform(&patch.raw, options))
@@ -166,6 +171,7 @@ pub(super) fn run_simulation(
     let result = SimulationResult {
         patches,
         edges,
+        contact_blob_promotion_audit,
         poses,
         ground_truth,
         coverage,
