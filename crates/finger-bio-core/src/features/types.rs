@@ -234,6 +234,8 @@ pub enum TopologyJunctionRejectionReason {
     NearBoundary,
     InsufficientSustainedBranches,
     InvalidBranchGeometry,
+    MissingSkeletonJunction,
+    BorderTruncatedJunction,
 }
 
 #[derive(Clone, Debug, PartialEq)]

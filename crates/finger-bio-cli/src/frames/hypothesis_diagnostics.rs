@@ -40,6 +40,8 @@ pub(super) fn write_frame_hypothesis_csv(
         "bifurcation_support",
         "gap_support",
         "ordinary_endpoint_support",
+        "candidate_bifurcation_support",
+        "candidate_bifurcation_weighted_support",
         "border_endpoint_matches",
         "uncertain_endpoint_matches",
         "mean_topology_error",
@@ -54,6 +56,7 @@ pub(super) fn write_frame_hypothesis_csv(
         "soft_geometry_support",
         "soft_continuation_support",
         "soft_junction_support",
+        "soft_branch_anomaly_support",
         "soft_weighted_support",
         "mean_soft_position_error",
         "mean_soft_direction_error_deg",
@@ -165,6 +168,14 @@ pub(super) fn write_frame_hypothesis_csv(
                 45.0_f64.to_radians(),
                 35.0_f64.to_radians(),
             );
+            let candidate_bifurcation_support = candidate_bifurcation_transform_support(
+                &frames[edge.a].topology_soft,
+                &frames[edge.a].topology,
+                &frames[edge.b].topology_soft,
+                &frames[edge.b].topology,
+                hypothesis.transform,
+                5.0,
+            );
             let topology_weighted = topology_weighted_support(
                 hard_support.ending,
                 hard_support.bifurcation,
@@ -175,7 +186,7 @@ pub(super) fn write_frame_hypothesis_csv(
                 topology_weighted,
                 anchor_support.weighted_support,
                 config,
-            );
+            ) + candidate_bifurcation_support.weighted_support;
             let contact_support =
                 contact_blob_support_summary(frames, edge.a, edge.b, hypothesis.transform);
             hypotheses_writer.write_record([
@@ -211,6 +222,10 @@ pub(super) fn write_frame_hypothesis_csv(
                 hard_support.bifurcation.to_string(),
                 hard_support.gap.to_string(),
                 endpoint_support.ordinary_support.to_string(),
+                candidate_bifurcation_support
+                    .branch_anomaly_support
+                    .to_string(),
+                format!("{:.4}", candidate_bifurcation_support.weighted_support),
                 endpoint_support.border_matches.to_string(),
                 endpoint_support.uncertain_matches.to_string(),
                 format!("{:.2}", hard_support.mean_position_error),
@@ -225,6 +240,7 @@ pub(super) fn write_frame_hypothesis_csv(
                 soft_support.geometry_support.to_string(),
                 soft_support.continuation_support.to_string(),
                 soft_support.junction_support.to_string(),
+                soft_support.branch_anomaly_support.to_string(),
                 format!("{:.4}", soft_support.weighted_support),
                 format!("{:.2}", soft_support.mean_position_error),
                 format!("{:.2}", soft_support.mean_direction_error_degrees),

@@ -31,10 +31,10 @@ use finger_bio_core::{
     TopologyHypothesisStats, TopologyJunctionRejection, TopologyJunctionRejectionReason,
     TopologyPatchEvidence, TopologyPolarity, VerificationPolicy, apply_combined_topology_promotion,
     apply_edge_acceptance, average_hamming_distance, axial_angle_delta, best_probe_pose_support,
-    connected_components, descriptor_rarity_weight, endpoint_topology_transform_support,
-    feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
-    ransac_similarity, soft_topology_transform_support, topology_anchor_kind_name,
-    topology_anchor_sample_position, topology_anchor_transform_support,
+    candidate_bifurcation_transform_support, connected_components, descriptor_rarity_weight,
+    endpoint_topology_transform_support, feature_spread, match_features, measure_descriptor_edge,
+    measure_mosaic_edge, ransac_similarity, soft_topology_transform_support,
+    topology_anchor_kind_name, topology_anchor_sample_position, topology_anchor_transform_support,
     topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
     topology_weighted_support, verification_rarity_evidence,
 };
@@ -191,6 +191,7 @@ fn frame_topology_evidence(frames: &[FrameInput]) -> Vec<TopologyPatchEvidence<'
             features: &frame.features,
             topology_binary: &frame.topology_binary,
             topology_events: &frame.topology,
+            topology_soft: &frame.topology_soft,
             topology_endpoints: &frame.topology_endpoints,
             topology_orientation: &frame.topology_orientation,
             topology_coherence: &frame.topology_coherence,
@@ -540,6 +541,8 @@ fn topology_junction_rejection_reason_name(
             "insufficient_sustained_branches"
         }
         TopologyJunctionRejectionReason::InvalidBranchGeometry => "invalid_branch_geometry",
+        TopologyJunctionRejectionReason::MissingSkeletonJunction => "missing_skeleton_junction",
+        TopologyJunctionRejectionReason::BorderTruncatedJunction => "border_truncated_junction",
     }
 }
 

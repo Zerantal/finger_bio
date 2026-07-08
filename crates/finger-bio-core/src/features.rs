@@ -532,28 +532,16 @@ mod tests {
         }
 
         let interior = y_junction(width, height, 14, 12);
-        let (interior_events, interior_rejections) = topology_bifurcation_analysis(
-            &interior,
-            &confidence,
-            &confidence,
-            width,
-            height,
-            false,
-        );
+        let (interior_events, interior_rejections) =
+            topology_bifurcation_analysis(&interior, &confidence, width, height, false);
         assert_eq!(interior_events.len(), 1);
         assert!(interior_rejections.iter().all(|rejection| {
             rejection.reason != TopologyJunctionRejectionReason::NearBoundary
         }));
 
         let peripheral = y_junction(width, height, 8, 12);
-        let (peripheral_events, peripheral_rejections) = topology_bifurcation_analysis(
-            &peripheral,
-            &confidence,
-            &confidence,
-            width,
-            height,
-            false,
-        );
+        let (peripheral_events, peripheral_rejections) =
+            topology_bifurcation_analysis(&peripheral, &confidence, width, height, false);
         assert!(peripheral_events.is_empty());
         assert!(peripheral_rejections.iter().any(|rejection| {
             rejection.reason == TopologyJunctionRejectionReason::NearBoundary
@@ -572,18 +560,10 @@ mod tests {
             skeleton[(center_y - step) * width + center_x.saturating_sub(step)] = true;
             skeleton[(center_y - step) * width + center_x + step] = true;
         }
-        let mut ridge_confidence = vec![1.0; width * height];
-        ridge_confidence[center_y * width + center_x] = 0.0;
         let contact_confidence = vec![1.0; width * height];
 
-        let (events, rejections) = topology_bifurcation_analysis(
-            &skeleton,
-            &ridge_confidence,
-            &contact_confidence,
-            width,
-            height,
-            false,
-        );
+        let (events, rejections) =
+            topology_bifurcation_analysis(&skeleton, &contact_confidence, width, height, false);
 
         assert_eq!(events.len(), 1);
         assert!(rejections.iter().all(|rejection| {
@@ -598,19 +578,16 @@ mod tests {
                 direction: -90.0_f64.to_radians(),
                 length: 8.0,
                 reaches_edge: false,
-                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: 135.0_f64.to_radians(),
                 length: 6.0,
                 reaches_edge: false,
-                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: 45.0_f64.to_radians(),
                 length: 6.0,
                 reaches_edge: false,
-                fit_residual: 0.0,
             },
         ];
         let asymmetric_split = [
@@ -618,19 +595,16 @@ mod tests {
                 direction: 180.0_f64.to_radians(),
                 length: 8.0,
                 reaches_edge: false,
-                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: 0.0_f64.to_radians(),
                 length: 8.0,
                 reaches_edge: false,
-                fit_residual: 0.0,
             },
             SkeletonBranch {
                 direction: -45.0_f64.to_radians(),
                 length: 6.0,
                 reaches_edge: false,
-                fit_residual: 0.0,
             },
         ];
 

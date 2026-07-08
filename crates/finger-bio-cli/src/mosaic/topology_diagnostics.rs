@@ -22,6 +22,7 @@ pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyP
             features: &patch.features,
             topology_binary: &patch.topology_binary,
             topology_events: &patch.topology,
+            topology_soft: &[],
             topology_endpoints: &patch.topology_endpoints,
             topology_orientation: &patch.topology_orientation,
             topology_coherence: &patch.topology_coherence,

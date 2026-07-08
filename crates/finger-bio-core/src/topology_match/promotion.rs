@@ -13,6 +13,9 @@ use super::{
 const AMBIGUOUS_TOPOLOGY_PROMOTION_MAX_INLIERS: usize = 4;
 const AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_INLIER_MARGIN: usize = 2;
 const AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_ANCHOR_MATCHES: usize = 2;
+const HIGH_OVERLAP_LOW_INLIER_TOPOLOGY_MAX_INLIERS: usize = 3;
+const HIGH_OVERLAP_LOW_INLIER_TOPOLOGY_MIN_OVERLAP: f64 = 0.65;
+const HIGH_OVERLAP_LOW_INLIER_TOPOLOGY_MIN_NEIGHBOR: f64 = 0.75;
 
 pub fn apply_combined_topology_promotion(
     patches: &[TopologyPatchEvidence<'_>],
@@ -296,9 +299,29 @@ pub fn combined_topology_ambiguity_gate(
     edge: &MosaicEdge,
     candidate: &TopologyPromotionCandidate,
 ) -> bool {
+    low_inlier_topology_promotion_has_anchor_diversity(edge, candidate)
+        && high_overlap_low_inlier_topology_promotion_has_neighbor_support(edge, candidate)
+}
+
+fn low_inlier_topology_promotion_has_anchor_diversity(
+    edge: &MosaicEdge,
+    candidate: &TopologyPromotionCandidate,
+) -> bool {
     !ambiguous_low_inlier_topology_promotion(edge, candidate)
         || candidate.stats.anchor_descriptor_matches
             >= AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_ANCHOR_MATCHES
+        || (candidate.stats.anchor_descriptor_matches >= 1
+            && candidate.stats.candidate_bifurcation_support >= 1)
+}
+
+fn high_overlap_low_inlier_topology_promotion_has_neighbor_support(
+    edge: &MosaicEdge,
+    candidate: &TopologyPromotionCandidate,
+) -> bool {
+    edge.evidence_kind != EdgeEvidenceKind::DescriptorOnly
+        || candidate.inliers > HIGH_OVERLAP_LOW_INLIER_TOPOLOGY_MAX_INLIERS
+        || candidate.overlap_ratio < HIGH_OVERLAP_LOW_INLIER_TOPOLOGY_MIN_OVERLAP
+        || candidate.neighbor_consistency >= HIGH_OVERLAP_LOW_INLIER_TOPOLOGY_MIN_NEIGHBOR
 }
 
 fn ambiguous_low_inlier_topology_promotion(
@@ -356,6 +379,14 @@ mod tests {
     }
 
     fn promotion_candidate(inliers: usize, anchor_matches: usize) -> TopologyPromotionCandidate {
+        promotion_candidate_with_candidate_bifurcations(inliers, anchor_matches, 0)
+    }
+
+    fn promotion_candidate_with_candidate_bifurcations(
+        inliers: usize,
+        anchor_matches: usize,
+        candidate_bifurcations: usize,
+    ) -> TopologyPromotionCandidate {
         TopologyPromotionCandidate {
             transform: SimilarityTransform::IDENTITY,
             stats: TopologyHypothesisStats {
@@ -363,6 +394,7 @@ mod tests {
                 topology_combined_weighted_support: 6.0,
                 anchor_descriptor_matches: anchor_matches,
                 anchor_descriptor_weighted_support: 0.5,
+                candidate_bifurcation_support: candidate_bifurcations,
                 ..TopologyHypothesisStats::default()
             },
             inliers,
@@ -398,6 +430,14 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_low_inlier_topology_promotion_accepts_anchor_plus_candidate_bifurcation() {
+        let edge = descriptor_edge(4, 0);
+        let candidate = promotion_candidate_with_candidate_bifurcations(4, 1, 1);
+
+        assert!(combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
     fn clear_low_inlier_topology_promotion_can_use_single_anchor_match() {
         let edge = descriptor_edge(4, 2);
         let candidate = promotion_candidate(4, 1);
@@ -409,6 +449,26 @@ mod tests {
     fn higher_inlier_topology_promotion_can_use_single_anchor_match() {
         let edge = descriptor_edge(5, 0);
         let candidate = promotion_candidate(5, 1);
+
+        assert!(combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
+    fn high_overlap_very_low_inlier_topology_promotion_requires_neighbor_support() {
+        let edge = descriptor_edge(3, 0);
+        let mut candidate = promotion_candidate(3, 2);
+        candidate.overlap_ratio = 0.76;
+        candidate.neighbor_consistency = 0.68;
+
+        assert!(!combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
+    fn high_overlap_very_low_inlier_topology_promotion_accepts_neighbor_support() {
+        let edge = descriptor_edge(3, 0);
+        let mut candidate = promotion_candidate(3, 2);
+        candidate.overlap_ratio = 0.76;
+        candidate.neighbor_consistency = 0.83;
 
         assert!(combined_topology_ambiguity_gate(&edge, &candidate));
     }

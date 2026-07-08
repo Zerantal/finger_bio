@@ -8,6 +8,7 @@ use super::skeleton::{
 use super::topology_junctions::{
     SkeletonBranch, deduplicate_branch_directions, topology_bifurcation_analysis,
     topology_bifurcation_events, topology_bifurcation_signature,
+    topology_missing_skeleton_junctions,
 };
 use super::{
     RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind,
@@ -60,14 +61,8 @@ pub(super) fn extract_ridge_topology_with_orientation(
     let mut skeleton = skeletonize_binary(&evidence.hard_ridge, width, height);
     remove_small_skeleton_components(&mut skeleton, width, height, 4);
     prune_short_terminal_skeleton_branches(&mut skeleton, width, height, 5.0);
-    let (junction_candidates, junction_rejections) = topology_bifurcation_analysis(
-        &skeleton,
-        ridge_confidence,
-        contact_confidence,
-        width,
-        height,
-        false,
-    );
+    let (junction_candidates, mut junction_rejections) =
+        topology_bifurcation_analysis(&skeleton, contact_confidence, width, height, false);
     let trace_junction_candidates = junction_candidates.clone();
     let endpoints =
         classify_topology_endpoints(&skeleton, ridge_confidence, ridge_coherence, width, height);
@@ -88,9 +83,25 @@ pub(super) fn extract_ridge_topology_with_orientation(
     remove_small_skeleton_components(&mut relaxed_skeleton, width, height, 4);
     let relaxed_junction_candidates =
         topology_bifurcation_events(&relaxed_skeleton, ridge_confidence, width, height, false);
+    let (missing_skeleton_junctions, missing_skeleton_rejections) =
+        topology_missing_skeleton_junctions(
+            &skeleton,
+            &evidence.relaxed_ridge,
+            ridge_confidence,
+            contact_confidence,
+            width,
+            height,
+            &junction_candidates,
+        );
+    junction_rejections.extend(missing_skeleton_rejections);
     let mut soft_topology = soft_topology;
     soft_topology.extend(soft_junction_events_from_relaxed_candidates(
         &relaxed_junction_candidates,
+        &soft_topology,
+        &junction_candidates,
+    ));
+    soft_topology.extend(soft_junction_events_from_relaxed_candidates(
+        &missing_skeleton_junctions,
         &soft_topology,
         &junction_candidates,
     ));
@@ -350,7 +361,6 @@ pub(in crate::features) fn extract_soft_topology_events(
                     direction: (endpoint.y - target_y as f64).atan2(endpoint.x - target_x as f64),
                     length: distance,
                     reaches_edge: false,
-                    fit_residual: 0.0,
                 });
                 deduplicate_branch_directions(&mut branches, 15.0_f64.to_radians());
                 let Some(directions) = topology_bifurcation_signature(&branches) else {
@@ -422,7 +432,6 @@ pub(in crate::features) fn extract_soft_topology_events(
                         direction: (endpoint.y - center_y).atan2(endpoint.x - center_x),
                         length: distance,
                         reaches_edge: false,
-                        fit_residual: 0.0,
                     });
                 }
                 if !valid {
@@ -525,7 +534,6 @@ pub(in crate::features) fn skeleton_course_branches(
                 || current_y <= 1
                 || current_x + 2 >= width
                 || current_y + 2 >= height,
-            fit_residual: 0.0,
         });
     }
     branches

@@ -59,6 +59,14 @@ pub fn topology_hypothesis_stats(
         config.anchor_max_direction_error,
         config.anchor_max_descriptor_distance,
     );
+    let candidate_support = candidate_bifurcation_transform_support(
+        patches[first].topology_soft,
+        patches[first].topology_events,
+        patches[second].topology_soft,
+        patches[second].topology_events,
+        transform,
+        config.hard_max_position_error,
+    );
     let topology_support = event_support.ending
         + event_support.bifurcation
         + event_support.gap
@@ -73,7 +81,7 @@ pub fn topology_hypothesis_stats(
         topology_weighted_support,
         anchor_support.weighted_support,
         config,
-    );
+    ) + candidate_support.weighted_support;
     TopologyHypothesisStats {
         topology_support,
         topology_weighted_support,
@@ -82,6 +90,8 @@ pub fn topology_hypothesis_stats(
         bifurcation_support: event_support.bifurcation,
         gap_support: event_support.gap,
         ordinary_endpoint_support: endpoint_support.ordinary_support,
+        candidate_bifurcation_support: candidate_support.branch_anomaly_support,
+        candidate_bifurcation_weighted_support: candidate_support.weighted_support,
         border_endpoint_matches: endpoint_support.border_matches,
         uncertain_endpoint_matches: endpoint_support.uncertain_matches,
         mean_topology_error: event_support.mean_position_error,

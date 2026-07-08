@@ -1,6 +1,6 @@
 use crate::{
     Feature, GrayImage, ImageDimensions, RidgeEndpointClass, RidgeTopologyEndpoint,
-    RidgeTopologyEvent, SimilarityTransform,
+    RidgeTopologyEvent, SimilarityTransform, SoftTopologyEvent,
 };
 
 /// Topology and descriptor evidence for one frame/patch.
@@ -11,6 +11,7 @@ pub struct TopologyPatchEvidence<'a> {
     pub features: &'a [Feature],
     pub topology_binary: &'a GrayImage,
     pub topology_events: &'a [RidgeTopologyEvent],
+    pub topology_soft: &'a [SoftTopologyEvent],
     pub topology_endpoints: &'a [RidgeTopologyEndpoint],
     pub topology_orientation: &'a [f64],
     pub topology_coherence: &'a [f64],
@@ -145,6 +146,7 @@ pub struct SoftTopologySupport {
     pub geometry_support: usize,
     pub continuation_support: usize,
     pub junction_support: usize,
+    pub branch_anomaly_support: usize,
     pub weighted_support: f64,
     pub mean_position_error: f64,
     pub mean_direction_error_degrees: f64,
@@ -171,6 +173,8 @@ pub struct TopologyHypothesisStats {
     pub bifurcation_support: usize,
     pub gap_support: usize,
     pub ordinary_endpoint_support: usize,
+    pub candidate_bifurcation_support: usize,
+    pub candidate_bifurcation_weighted_support: f64,
     pub border_endpoint_matches: usize,
     pub uncertain_endpoint_matches: usize,
     pub mean_topology_error: f64,
