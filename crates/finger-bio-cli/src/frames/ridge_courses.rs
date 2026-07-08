@@ -1,10 +1,14 @@
 use std::collections::HashSet;
 
+use finger_bio_core::SimilarityTransform;
+
 use super::FrameInput;
 
 const COURSE_SAMPLE_SPACING: f64 = 6.0;
 const TANGENT_WINDOW: f64 = 3.0;
 const MIN_COURSE_LENGTH: f64 = 4.0;
+pub(super) const RIDGE_FLOW_MAX_POSITION_ERROR: f64 = 5.0;
+pub(super) const RIDGE_FLOW_MAX_ANGLE_ERROR_DEGREES: f64 = 25.0;
 
 #[derive(Clone, Debug)]
 pub(super) struct RidgeCourseVector {
@@ -21,6 +25,30 @@ pub(super) struct RidgeCourseVector {
     pub(super) pixel_count: usize,
     pub(super) start_degree: usize,
     pub(super) end_degree: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RidgeFlowCandidate {
+    pub(super) score: f64,
+    pub(super) a_index: usize,
+    pub(super) b_index: usize,
+    pub(super) position_error: f64,
+    pub(super) angle_error: f64,
+    pub(super) coherence: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub(super) struct RidgeFlowSummary {
+    pub(super) a_vectors: usize,
+    pub(super) b_vectors: usize,
+    pub(super) matches: usize,
+    pub(super) match_ratio_a: f64,
+    pub(super) match_ratio_b: f64,
+    pub(super) weighted_support: f64,
+    pub(super) mean_position_error: f64,
+    pub(super) mean_angle_error_degrees: f64,
+    pub(super) mean_match_coherence: f64,
 }
 
 pub(super) fn ridge_course_vectors(frame: &FrameInput) -> Vec<RidgeCourseVector> {
@@ -85,6 +113,98 @@ pub(super) fn ridge_course_vectors(frame: &FrameInput) -> Vec<RidgeCourseVector>
         exported_course_id += 1;
     }
     samples
+}
+
+pub(super) fn ridge_flow_summary(
+    first: &[RidgeCourseVector],
+    second: &[RidgeCourseVector],
+    transform: SimilarityTransform,
+) -> RidgeFlowSummary {
+    let matches = ridge_flow_matches(first, second, transform);
+    summarize_ridge_flow(first.len(), second.len(), &matches)
+}
+
+pub(super) fn ridge_flow_matches(
+    first: &[RidgeCourseVector],
+    second: &[RidgeCourseVector],
+    transform: SimilarityTransform,
+) -> Vec<RidgeFlowCandidate> {
+    let max_angle_error = RIDGE_FLOW_MAX_ANGLE_ERROR_DEGREES.to_radians();
+    let mut candidates = Vec::new();
+    for (a_index, first_vector) in first.iter().enumerate() {
+        let (predicted_x, predicted_y) = transform.transform_point(first_vector.x, first_vector.y);
+        let predicted_angle =
+            (first_vector.angle + transform.angle).rem_euclid(std::f64::consts::PI);
+        for (b_index, second_vector) in second.iter().enumerate() {
+            let position_error =
+                (predicted_x - second_vector.x).hypot(predicted_y - second_vector.y);
+            if position_error > RIDGE_FLOW_MAX_POSITION_ERROR {
+                continue;
+            }
+            let angle_error = axial_angle_delta(predicted_angle, second_vector.angle);
+            if angle_error > max_angle_error {
+                continue;
+            }
+            let coherence =
+                (first_vector.coherence.max(0.0) * second_vector.coherence.max(0.0)).sqrt();
+            let normalized_position = position_error / RIDGE_FLOW_MAX_POSITION_ERROR;
+            let normalized_angle = angle_error / max_angle_error;
+            candidates.push(RidgeFlowCandidate {
+                score: normalized_position + normalized_angle,
+                a_index,
+                b_index,
+                position_error,
+                angle_error,
+                coherence,
+            });
+        }
+    }
+    candidates.sort_by(|left, right| left.score.total_cmp(&right.score));
+    let mut used_first = vec![false; first.len()];
+    let mut used_second = vec![false; second.len()];
+    let mut matches = Vec::new();
+    for candidate in candidates {
+        if used_first[candidate.a_index] || used_second[candidate.b_index] {
+            continue;
+        }
+        used_first[candidate.a_index] = true;
+        used_second[candidate.b_index] = true;
+        matches.push(candidate);
+    }
+    matches
+}
+
+fn summarize_ridge_flow(
+    a_vectors: usize,
+    b_vectors: usize,
+    matches: &[RidgeFlowCandidate],
+) -> RidgeFlowSummary {
+    let match_count = matches.len();
+    let max_angle_error = RIDGE_FLOW_MAX_ANGLE_ERROR_DEGREES.to_radians();
+    let weighted_support = matches
+        .iter()
+        .map(|candidate| {
+            let position_weight =
+                (1.0 - candidate.position_error / RIDGE_FLOW_MAX_POSITION_ERROR).clamp(0.0, 1.0);
+            let angle_weight = (1.0 - candidate.angle_error / max_angle_error).clamp(0.0, 1.0);
+            position_weight * angle_weight * candidate.coherence
+        })
+        .sum();
+    RidgeFlowSummary {
+        a_vectors,
+        b_vectors,
+        matches: match_count,
+        match_ratio_a: ratio(match_count, a_vectors),
+        match_ratio_b: ratio(match_count, b_vectors),
+        weighted_support,
+        mean_position_error: mean(matches.iter().map(|candidate| candidate.position_error)),
+        mean_angle_error_degrees: mean(
+            matches
+                .iter()
+                .map(|candidate| candidate.angle_error.to_degrees()),
+        ),
+        mean_match_coherence: mean(matches.iter().map(|candidate| candidate.coherence)),
+    }
 }
 
 fn skeleton_courses(
@@ -292,6 +412,24 @@ fn axial_angle_delta(first: f64, second: f64) -> f64 {
         delta = std::f64::consts::PI - delta;
     }
     delta.abs()
+}
+
+fn ratio(numerator: usize, denominator: usize) -> f64 {
+    if denominator == 0 {
+        0.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
+}
+
+fn mean(values: impl Iterator<Item = f64>) -> f64 {
+    let mut count = 0;
+    let mut sum = 0.0;
+    for value in values {
+        count += 1;
+        sum += value;
+    }
+    if count == 0 { 0.0 } else { sum / count as f64 }
 }
 
 fn index_xy(index: usize, width: usize) -> (f64, f64) {

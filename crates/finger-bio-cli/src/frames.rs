@@ -349,6 +349,7 @@ fn write_frame_stitch(
     if enable_contact_blob_promotion {
         apply_contact_blob_corroboration(frames, &mut edges);
     }
+    apply_component_pose_ridge_flow_promotion(frames, &mut edges, acceptance_config);
     write_frame_acceptance_diagnostics(
         output_dir,
         frames,
