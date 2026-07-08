@@ -10,6 +10,10 @@ use super::{
     topology_hypothesis_stats,
 };
 
+const AMBIGUOUS_TOPOLOGY_PROMOTION_MAX_INLIERS: usize = 4;
+const AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_INLIER_MARGIN: usize = 2;
+const AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_ANCHOR_MATCHES: usize = 2;
+
 pub fn apply_combined_topology_promotion(
     patches: &[TopologyPatchEvidence<'_>],
     edges: &mut [MosaicEdge],
@@ -51,10 +55,14 @@ pub fn best_combined_topology_promotion_candidate(
         edge.transform_ab,
         config,
     );
-    if !combined_topology_support_promotes(&selected_stats, config) {
+    let selected = topology_promotion_candidate_from_edge(edge, selected_stats);
+    if !combined_topology_promotion_candidate_gate(&selected, config)
+        || !combined_topology_support_promotes(&selected.stats, config)
+        || !combined_topology_ambiguity_gate(edge, &selected)
+    {
         return None;
     }
-    let mut best = Some(topology_promotion_candidate_from_edge(edge, selected_stats));
+    let mut best = Some(selected);
 
     let tentative = match_features(
         patches[edge.a].features,
@@ -80,6 +88,7 @@ pub fn best_combined_topology_promotion_candidate(
         };
         if !combined_topology_promotion_candidate_gate(&candidate, config)
             || !combined_topology_support_promotes(&candidate.stats, config)
+            || !combined_topology_ambiguity_gate(edge, &candidate)
         {
             continue;
         }
@@ -280,4 +289,127 @@ pub fn combined_topology_support_promotes(
     stats.topology_combined_weighted_support >= config.min_combined_support
         && stats.anchor_descriptor_weighted_support >= config.min_anchor_support
         && stats.topology_weighted_support >= config.min_hard_support
+}
+
+#[must_use]
+pub fn combined_topology_ambiguity_gate(
+    edge: &MosaicEdge,
+    candidate: &TopologyPromotionCandidate,
+) -> bool {
+    !ambiguous_low_inlier_topology_promotion(edge, candidate)
+        || candidate.stats.anchor_descriptor_matches
+            >= AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_ANCHOR_MATCHES
+}
+
+fn ambiguous_low_inlier_topology_promotion(
+    edge: &MosaicEdge,
+    candidate: &TopologyPromotionCandidate,
+) -> bool {
+    edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
+        && candidate.inliers <= AMBIGUOUS_TOPOLOGY_PROMOTION_MAX_INLIERS
+        && edge.inlier_margin < AMBIGUOUS_TOPOLOGY_PROMOTION_MIN_INLIER_MARGIN
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::SimilarityTransform;
+
+    use super::*;
+
+    fn descriptor_edge(inliers: usize, inlier_margin: usize) -> MosaicEdge {
+        MosaicEdge {
+            a: 0,
+            b: 1,
+            transform_ab: SimilarityTransform::IDENTITY,
+            inliers,
+            distinct_hypotheses: 2,
+            second_best_inliers: inliers.saturating_sub(inlier_margin),
+            inlier_margin,
+            hypothesis_score_margin: 0.0,
+            orientation_rms_degrees: 0.0,
+            pair_distance_rms: 0.0,
+            average_hamming: 10.0,
+            average_spectral: 0.1,
+            residual_rms: 1.0,
+            inlier_spread: 10.0,
+            overlap_ratio: 0.7,
+            overlap_ncc: 0.0,
+            overlap_correlation: 0.0,
+            overlap_pixels: 0,
+            neighbor_consistency: 0.8,
+            neighbor_hits: 8,
+            neighbor_total: 10,
+            geometry_score: 80.0,
+            score: 400.0,
+            evidence_kind: EdgeEvidenceKind::DescriptorOnly,
+            descriptor_geometry_accepted: true,
+            descriptor_corroboration_candidate: true,
+            base_accepted: false,
+            accepted: false,
+            relaxed_accepted: false,
+            topology_anchor_confirmed: false,
+            provisional: false,
+            cycle_confirmed: false,
+            expanded: false,
+            promotion_support: 0,
+        }
+    }
+
+    fn promotion_candidate(inliers: usize, anchor_matches: usize) -> TopologyPromotionCandidate {
+        TopologyPromotionCandidate {
+            transform: SimilarityTransform::IDENTITY,
+            stats: TopologyHypothesisStats {
+                topology_weighted_support: 2,
+                topology_combined_weighted_support: 6.0,
+                anchor_descriptor_matches: anchor_matches,
+                anchor_descriptor_weighted_support: 0.5,
+                ..TopologyHypothesisStats::default()
+            },
+            inliers,
+            average_hamming: 10.0,
+            average_spectral: 0.1,
+            residual_rms: 1.0,
+            inlier_spread: 10.0,
+            orientation_rms_degrees: 0.0,
+            pair_distance_rms: 0.0,
+            overlap_ratio: 0.7,
+            neighbor_consistency: 0.8,
+            neighbor_hits: 8,
+            neighbor_total: 10,
+            geometry_score: 80.0,
+            score: 400.0,
+        }
+    }
+
+    #[test]
+    fn ambiguous_low_inlier_topology_promotion_requires_two_anchor_matches() {
+        let edge = descriptor_edge(4, 0);
+        let candidate = promotion_candidate(4, 1);
+
+        assert!(!combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
+    fn ambiguous_low_inlier_topology_promotion_accepts_two_anchor_matches() {
+        let edge = descriptor_edge(4, 0);
+        let candidate = promotion_candidate(4, 2);
+
+        assert!(combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
+    fn clear_low_inlier_topology_promotion_can_use_single_anchor_match() {
+        let edge = descriptor_edge(4, 2);
+        let candidate = promotion_candidate(4, 1);
+
+        assert!(combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
+    fn higher_inlier_topology_promotion_can_use_single_anchor_match() {
+        let edge = descriptor_edge(5, 0);
+        let candidate = promotion_candidate(5, 1);
+
+        assert!(combined_topology_ambiguity_gate(&edge, &candidate));
+    }
 }
