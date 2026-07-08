@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn descriptor_acceptance_does_not_require_image_correlation() {
-        let mut candidate = edge(0, 1, 10.0, 4, 300.0);
+        let mut candidate = edge(0, 1, 10.0, 5, 300.0);
         candidate.evidence_kind = EdgeEvidenceKind::DescriptorOnly;
         candidate.overlap_pixels = 0;
         candidate.overlap_ncc = 0.0;
@@ -118,6 +118,43 @@ mod tests {
             EdgeAcceptanceConfig::default(),
         );
         assert!(candidate.accepted);
+    }
+
+    #[test]
+    fn low_inlier_descriptor_base_edges_need_hypothesis_separation() {
+        let mut candidate = edge(0, 1, 10.0, 4, 300.0);
+        candidate.evidence_kind = EdgeEvidenceKind::DescriptorOnly;
+        candidate.second_best_inliers = 4;
+        candidate.inlier_margin = 0;
+        candidate.descriptor_corroboration_candidate = true;
+        candidate.overlap_pixels = 0;
+        candidate.overlap_ncc = 0.0;
+        candidate.overlap_correlation = 0.0;
+        apply_edge_acceptance(
+            2,
+            std::slice::from_mut(&mut candidate),
+            EdgeAcceptanceConfig::default(),
+        );
+        assert!(!candidate.accepted);
+        assert!(candidate.provisional);
+    }
+
+    #[test]
+    fn low_inlier_descriptor_base_edges_accept_with_clear_hypothesis_margin() {
+        let mut candidate = edge(0, 1, 10.0, 4, 300.0);
+        candidate.evidence_kind = EdgeEvidenceKind::DescriptorOnly;
+        candidate.second_best_inliers = 2;
+        candidate.inlier_margin = 2;
+        candidate.overlap_pixels = 0;
+        candidate.overlap_ncc = 0.0;
+        candidate.overlap_correlation = 0.0;
+        apply_edge_acceptance(
+            2,
+            std::slice::from_mut(&mut candidate),
+            EdgeAcceptanceConfig::default(),
+        );
+        assert!(candidate.accepted);
+        assert!(!candidate.provisional);
     }
 
     #[test]

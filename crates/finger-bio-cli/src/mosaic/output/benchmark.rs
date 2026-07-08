@@ -35,13 +35,25 @@ pub(in crate::mosaic) fn write_benchmark_outputs(
         .iter()
         .map(|(_, row)| row.bad_topology_promoted_edges)
         .sum::<usize>();
+    let contact_blob_promoted_total = rows
+        .iter()
+        .map(|(_, row)| row.contact_blob_promoted_edges)
+        .sum::<usize>();
+    let correct_contact_blob_promoted_total = rows
+        .iter()
+        .map(|(_, row)| row.correct_contact_blob_promoted_edges)
+        .sum::<usize>();
+    let bad_contact_blob_promoted_total = rows
+        .iter()
+        .map(|(_, row)| row.bad_contact_blob_promoted_edges)
+        .sum::<usize>();
     let overlapping_total = rows
         .iter()
         .map(|(_, row)| row.overlapping_pairs)
         .sum::<usize>();
     let failed_gates = gates.iter().filter(|gate| !gate.passed).count();
     let report = format!(
-        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nbenchmark_jobs: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\ntopology_promoted_edges_total: {}\ncorrect_topology_promoted_edges_total: {}\nbad_topology_promoted_edges_total: {}\ntopology_promotion_precision_aggregate: {:.4}\ntopology_promotion_recall_gain_aggregate: {:.4}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-topology-promotions.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
+        "FT9201 deterministic mosaic benchmark\n======================================\n\nsuite: {}\nruns: {}\ncases: {}\nidentities: {}\nseeds: {}\nbenchmark_jobs: {}\nrun_artifacts: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\ntopology_promoted_edges_total: {}\ncorrect_topology_promoted_edges_total: {}\nbad_topology_promoted_edges_total: {}\ncontact_blob_promoted_edges_total: {}\ncorrect_contact_blob_promoted_edges_total: {}\nbad_contact_blob_promoted_edges_total: {}\ntopology_promotion_precision_aggregate: {:.4}\ntopology_promotion_recall_gain_aggregate: {:.4}\noverlapping_pairs_total: {}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nrecoverable_component_recall_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nqualified_patch_recall_mean: {:.4}\nfailed_gates: {}\n{}\ncase_definitions:\n{}\noutputs:\n- mosaic-benchmark-summary.csv\n- mosaic-benchmark-topology-promotions.csv\n- mosaic-benchmark-gates.csv\n- mosaic-benchmark-report.txt\n{}\n",
         benchmark_suite_name(suite),
         rows.len(),
         cases.len(),
@@ -58,6 +70,9 @@ pub(in crate::mosaic) fn write_benchmark_outputs(
         topology_promoted_total,
         correct_topology_promoted_total,
         bad_topology_promoted_total,
+        contact_blob_promoted_total,
+        correct_contact_blob_promoted_total,
+        bad_contact_blob_promoted_total,
         safe_ratio(
             correct_topology_promoted_total as f64,
             (correct_topology_promoted_total + bad_topology_promoted_total) as f64,
@@ -122,6 +137,9 @@ fn write_benchmark_summary_csv(
         "topology_promoted_edges",
         "correct_topology_promoted_edges",
         "bad_topology_promoted_edges",
+        "contact_blob_promoted_edges",
+        "correct_contact_blob_promoted_edges",
+        "bad_contact_blob_promoted_edges",
         "topology_promotion_precision",
         "topology_promotion_recall_gain",
         "overlapping_pairs",
@@ -173,6 +191,9 @@ fn write_benchmark_summary_csv(
             row.topology_promoted_edges.to_string(),
             row.correct_topology_promoted_edges.to_string(),
             row.bad_topology_promoted_edges.to_string(),
+            row.contact_blob_promoted_edges.to_string(),
+            row.correct_contact_blob_promoted_edges.to_string(),
+            row.bad_contact_blob_promoted_edges.to_string(),
             format!("{:.4}", row.topology_promotion_precision),
             format!("{:.4}", row.topology_promotion_recall_gain),
             row.overlapping_pairs.to_string(),

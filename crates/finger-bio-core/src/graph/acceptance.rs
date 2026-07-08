@@ -84,10 +84,20 @@ fn is_strong(edge: &MosaicEdge, config: EdgeAcceptanceConfig) -> bool {
     edge.relaxed_accepted
         || (edge.base_accepted
             && edge.inliers >= config.base_min_inliers
+            && !uncorroborated_low_inlier_descriptor_base(edge, config)
             && (edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
                 || edge.overlap_correlation >= config.base_min_correlation)
             && edge.geometry_score >= config.min_geometry
             && edge.neighbor_consistency >= config.min_neighbor)
+}
+
+fn uncorroborated_low_inlier_descriptor_base(
+    edge: &MosaicEdge,
+    config: EdgeAcceptanceConfig,
+) -> bool {
+    edge.evidence_kind == EdgeEvidenceKind::DescriptorOnly
+        && edge.inliers <= config.base_low_inlier_max_inliers
+        && edge.inlier_margin < config.base_low_inlier_min_inlier_margin
 }
 
 pub(super) fn cycle_support(

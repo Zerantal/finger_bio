@@ -80,6 +80,8 @@ pub struct MeasurementParams {
 pub struct AcceptanceParams {
     pub base_min_inliers: usize,
     pub base_min_correlation: f64,
+    pub base_low_inlier_max_inliers: usize,
+    pub base_low_inlier_min_inlier_margin: usize,
     pub min_geometry: f64,
     pub min_neighbor: f64,
     pub cycle_confirm: bool,
@@ -167,6 +169,8 @@ impl Default for AcceptanceParams {
         Self {
             base_min_inliers: config.base_min_inliers,
             base_min_correlation: config.base_min_correlation,
+            base_low_inlier_max_inliers: config.base_low_inlier_max_inliers,
+            base_low_inlier_min_inlier_margin: config.base_low_inlier_min_inlier_margin,
             min_geometry: config.min_geometry,
             min_neighbor: config.min_neighbor,
             cycle_confirm: config.cycle_confirm,
@@ -276,6 +280,8 @@ impl StitchParams {
         EdgeAcceptanceConfig {
             base_min_inliers: self.acceptance.base_min_inliers,
             base_min_correlation: self.acceptance.base_min_correlation,
+            base_low_inlier_max_inliers: self.acceptance.base_low_inlier_max_inliers,
+            base_low_inlier_min_inlier_margin: self.acceptance.base_low_inlier_min_inlier_margin,
             min_geometry: self.acceptance.min_geometry,
             min_neighbor: self.acceptance.min_neighbor,
             cycle_confirm: self.acceptance.cycle_confirm,

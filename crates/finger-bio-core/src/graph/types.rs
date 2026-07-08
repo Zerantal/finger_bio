@@ -150,6 +150,8 @@ pub struct MosaicEdge {
 pub struct EdgeAcceptanceConfig {
     pub base_min_inliers: usize,
     pub base_min_correlation: f64,
+    pub base_low_inlier_max_inliers: usize,
+    pub base_low_inlier_min_inlier_margin: usize,
     pub min_geometry: f64,
     pub min_neighbor: f64,
     pub cycle_confirm: bool,
@@ -195,6 +197,8 @@ impl Default for EdgeAcceptanceConfig {
         Self {
             base_min_inliers: 3,
             base_min_correlation: 0.75,
+            base_low_inlier_max_inliers: 4,
+            base_low_inlier_min_inlier_margin: 2,
             min_geometry: 40.0,
             min_neighbor: 0.25,
             cycle_confirm: true,

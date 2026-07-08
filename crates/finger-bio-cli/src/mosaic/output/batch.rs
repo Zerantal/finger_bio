@@ -15,6 +15,9 @@ pub(in crate::mosaic) struct SummaryRow {
     pub(in crate::mosaic) topology_promoted_edges: usize,
     pub(in crate::mosaic) correct_topology_promoted_edges: usize,
     pub(in crate::mosaic) bad_topology_promoted_edges: usize,
+    pub(in crate::mosaic) contact_blob_promoted_edges: usize,
+    pub(in crate::mosaic) correct_contact_blob_promoted_edges: usize,
+    pub(in crate::mosaic) bad_contact_blob_promoted_edges: usize,
     pub(in crate::mosaic) topology_promotion_precision: f64,
     pub(in crate::mosaic) topology_promotion_recall_gain: f64,
     pub(in crate::mosaic) overlapping_pairs: usize,
@@ -43,10 +46,11 @@ pub(in crate::mosaic) fn summary_row(
     seed: u64,
     output: &Path,
     result: &SimulationResult,
-    _options: &MosaicOptions,
+    options: &MosaicOptions,
 ) -> SummaryRow {
     let components = connected_components(result.patches.len(), &result.edges);
     let (_, component_ids) = component_map(result.patches.len(), &result.edges);
+    let contact_blob_counts = contact_blob_promotion_counts(result, options);
     let linked: Vec<_> = result
         .poses
         .iter()
@@ -79,6 +83,9 @@ pub(in crate::mosaic) fn summary_row(
         topology_promoted_edges: result.edge_audit.topology_promoted_edges,
         correct_topology_promoted_edges: result.edge_audit.correct_topology_promoted_edges,
         bad_topology_promoted_edges: result.edge_audit.bad_topology_promoted_edges,
+        contact_blob_promoted_edges: contact_blob_counts.promoted,
+        correct_contact_blob_promoted_edges: contact_blob_counts.correct,
+        bad_contact_blob_promoted_edges: contact_blob_counts.bad,
         topology_promotion_precision: result.edge_audit.topology_promotion_precision,
         topology_promotion_recall_gain: result.edge_audit.topology_promotion_recall_gain,
         overlapping_pairs: result.edge_audit.overlapping_pairs,
@@ -103,6 +110,49 @@ pub(in crate::mosaic) fn summary_row(
         coverage: result.coverage,
         runtime_seconds: result.runtime_seconds,
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ContactBlobPromotionCounts {
+    promoted: usize,
+    correct: usize,
+    bad: usize,
+}
+
+fn contact_blob_promotion_counts(
+    result: &SimulationResult,
+    options: &MosaicOptions,
+) -> ContactBlobPromotionCounts {
+    let mut counts = ContactBlobPromotionCounts::default();
+    for (edge, audit) in result
+        .edges
+        .iter()
+        .zip(&result.contact_blob_promotion_audit)
+    {
+        if !audit.promoted {
+            continue;
+        }
+        counts.promoted += 1;
+        let truth = result.ground_truth[edge.b]
+            .inverse()
+            .compose(result.ground_truth[edge.a]);
+        let truth_overlap = patch_overlap_ratio(
+            result.patches[edge.a].raw.image.width(),
+            result.patches[edge.a].raw.image.height(),
+            truth,
+            2,
+        );
+        let correct = truth_overlap >= AUDIT_FUZZY_TRUTH_OVERLAP
+            && transform_angle_error_degrees(edge.transform_ab, truth) <= options.audit_max_angle
+            && transform_translation_error(edge.transform_ab, truth)
+                <= options.audit_max_translation;
+        if correct {
+            counts.correct += 1;
+        } else {
+            counts.bad += 1;
+        }
+    }
+    counts
 }
 
 pub(in crate::mosaic) fn write_batch_outputs(
@@ -130,6 +180,9 @@ pub(in crate::mosaic) fn write_batch_outputs(
         "topology_promoted_edges",
         "correct_topology_promoted_edges",
         "bad_topology_promoted_edges",
+        "contact_blob_promoted_edges",
+        "correct_contact_blob_promoted_edges",
+        "bad_contact_blob_promoted_edges",
         "topology_promotion_precision",
         "topology_promotion_recall_gain",
         "overlapping_pairs",
@@ -187,6 +240,9 @@ pub(in crate::mosaic) fn write_batch_outputs(
             row.topology_promoted_edges.to_string(),
             row.correct_topology_promoted_edges.to_string(),
             row.bad_topology_promoted_edges.to_string(),
+            row.contact_blob_promoted_edges.to_string(),
+            row.correct_contact_blob_promoted_edges.to_string(),
+            row.bad_contact_blob_promoted_edges.to_string(),
             format!("{:.4}", row.topology_promotion_precision),
             format!("{:.4}", row.topology_promotion_recall_gain),
             row.overlapping_pairs.to_string(),
@@ -249,9 +305,21 @@ pub(in crate::mosaic) fn write_batch_outputs(
         .iter()
         .map(|row| row.bad_topology_promoted_edges)
         .sum::<usize>();
+    let contact_blob_promoted_total = rows
+        .iter()
+        .map(|row| row.contact_blob_promoted_edges)
+        .sum::<usize>();
+    let correct_contact_blob_promoted_total = rows
+        .iter()
+        .map(|row| row.correct_contact_blob_promoted_edges)
+        .sum::<usize>();
+    let bad_contact_blob_promoted_total = rows
+        .iter()
+        .map(|row| row.bad_contact_blob_promoted_edges)
+        .sum::<usize>();
     let overlapping_total = rows.iter().map(|row| row.overlapping_pairs).sum::<usize>();
     let report = format!(
-        "FT9201 mosaic batch validation\n==============================\n\nevidence_mode: {}\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\noverlapping_pairs_total: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\ntopology_promoted_edges_total: {}\ncorrect_topology_promoted_edges_total: {}\nbad_topology_promoted_edges_total: {}\ntopology_promotion_precision_aggregate: {:.4}\ntopology_promotion_recall_gain_aggregate: {:.4}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nedge_precision_macro_mean: {:.4}\nedge_recall_macro_mean: {:.4}\nrecoverable_component_recall_mean: {:.4}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
+        "FT9201 mosaic batch validation\n==============================\n\nevidence_mode: {}\nruns: {}\nidentities: {}\nseeds: {}\njobs: {}\noverlapping_pairs_total: {}\ncorrect_accepted_edges_total: {}\nbad_accepted_edges_total: {}\ntopology_promoted_edges_total: {}\ncorrect_topology_promoted_edges_total: {}\nbad_topology_promoted_edges_total: {}\ncontact_blob_promoted_edges_total: {}\ncorrect_contact_blob_promoted_edges_total: {}\nbad_contact_blob_promoted_edges_total: {}\ntopology_promotion_precision_aggregate: {:.4}\ntopology_promotion_recall_gain_aggregate: {:.4}\nedge_precision_aggregate: {:.4}\nedge_recall_aggregate: {:.4}\nedge_precision_macro_mean: {:.4}\nedge_recall_macro_mean: {:.4}\nrecoverable_component_recall_mean: {:.4}\nestimated_patches_min/median/max: {}\nlargest_component_min/median/max: {}\nsource_capture_coverage_mean: {:.4}\nsource_placed_coverage_mean: {:.4}\nrecoverable_coverage_mean: {:.4}\nreconstruction_iou_mean: {:.4}\nruntime_s_mean: {:.2}\n{}\noutputs:\n- mosaic-batch-summary.csv\n- <identity>__seed-<seed>/mosaic-report.txt\n- <identity>__seed-<seed>/pairwise-matches.csv\n",
         if options.image_assisted {
             "image-assisted-legacy"
         } else {
@@ -271,6 +339,9 @@ pub(in crate::mosaic) fn write_batch_outputs(
         topology_promoted_total,
         correct_topology_promoted_total,
         bad_topology_promoted_total,
+        contact_blob_promoted_total,
+        correct_contact_blob_promoted_total,
+        bad_contact_blob_promoted_total,
         safe_ratio(
             correct_topology_promoted_total as f64,
             (correct_topology_promoted_total + bad_topology_promoted_total) as f64,

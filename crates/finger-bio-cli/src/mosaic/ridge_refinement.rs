@@ -1,10 +1,12 @@
-use finger_bio_core::{SimilarityTransform, axial_angle_delta};
+use finger_bio_core::{MosaicEdge, SimilarityTransform, axial_angle_delta};
 
-use super::MosaicPatch;
+use super::{ContactBlobPromotionAudit, MosaicPatch};
 
 const RIDGE_REFINEMENT_STRIDE: usize = 3;
 const RIDGE_REFINEMENT_MIN_COHERENCE: f64 = 0.08;
 const RIDGE_REFINEMENT_MAX_CORRECTION_DEGREES: f64 = 3.0;
+const ACCEPTED_EDGE_REFINE_MIN_RIDGE_RMS_DEGREES: f64 = 5.0;
+const ACCEPTED_EDGE_REFINE_MIN_RIDGE_RMS_IMPROVEMENT_DEGREES: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::mosaic) struct RidgeAngleRefinement {
@@ -98,6 +100,36 @@ pub(in crate::mosaic) fn ridge_angle_refinement(
             applied_correction,
         ),
     }
+}
+
+pub(in crate::mosaic) fn apply_accepted_edge_ridge_refinement(
+    patches: &[MosaicPatch],
+    edges: &mut [MosaicEdge],
+    contact_audit: &[ContactBlobPromotionAudit],
+) {
+    for (edge, audit) in edges.iter_mut().zip(contact_audit) {
+        let promoted_or_provisional =
+            edge.topology_anchor_confirmed || edge.promotion_support > 0 || edge.provisional;
+        if !edge.accepted || edge.base_accepted || audit.angle_refined || !promoted_or_provisional {
+            continue;
+        }
+        let refinement = ridge_angle_refinement(patches, edge.a, edge.b, edge.transform_ab);
+        if accepted_edge_refinement_worth_applying(refinement) {
+            edge.transform_ab = refinement.refined_transform;
+        }
+    }
+}
+
+fn accepted_edge_refinement_worth_applying(refinement: RidgeAngleRefinement) -> bool {
+    if refinement.samples == 0 {
+        return false;
+    }
+    let rms_before = refinement.rms_before.to_degrees();
+    let rms_after = refinement.rms_after.to_degrees();
+    rms_before.is_finite()
+        && rms_after.is_finite()
+        && rms_before >= ACCEPTED_EDGE_REFINE_MIN_RIDGE_RMS_DEGREES
+        && rms_before - rms_after >= ACCEPTED_EDGE_REFINE_MIN_RIDGE_RMS_IMPROVEMENT_DEGREES
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -19,6 +19,7 @@ use super::metrics::{coverage_metrics, edge_audit_metrics};
 use super::output::{
     render_mosaic, write_edges_csv, write_patch_corpus, write_patches_csv, write_report,
 };
+use super::ridge_refinement::apply_accepted_edge_ridge_refinement;
 use super::sampling::{patch_to_source_transform, sample_patches};
 use super::sources::{choose_source, discover_sources, load_source};
 use super::topology_diagnostics::{
@@ -148,6 +149,7 @@ pub(super) fn run_simulation(
     if options.enable_contact_blob_promotion {
         apply_contact_blob_promotion(&patches, &mut edges, &mut contact_blob_promotion_audit);
     }
+    apply_accepted_edge_ridge_refinement(&patches, &mut edges, &contact_blob_promotion_audit);
     let ground_truth: Vec<_> = patches
         .iter()
         .map(|patch| patch_to_source_transform(&patch.raw, options))
