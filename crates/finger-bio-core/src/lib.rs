@@ -11,6 +11,8 @@ pub mod image_sampling;
 pub mod matching;
 pub mod placement;
 pub mod preprocess;
+pub mod ridge_map;
+pub mod ridgemap_topology;
 pub mod topology_match;
 pub mod verification;
 
@@ -18,7 +20,8 @@ pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
     ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
     RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
-    TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPolarity, extract_features,
+    TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPolarity,
+    TopologyThinningAlgorithm, extract_features,
 };
 pub use graph::{
     DescriptorEvidence, EdgeAcceptanceConfig, EdgeEvidenceKind, EdgeMeasurementConfig, MosaicEdge,
@@ -47,17 +50,29 @@ pub use preprocess::{
     GaborConfig, GaborKernel, GradientField, OrientationField, PreprocessError, ScalarField,
     apply_confidence, foreground_confidence, ridge_foreground_confidence,
 };
+pub use ridge_map::{
+    RidgeBoundarySide, RidgeCourse, RidgeCourseEvidence, RidgeCourseId, RidgeCourseKind,
+    RidgeCourseTangent, RidgeMap, RidgeNode, RidgeNodeId, RidgeNodeKind, RidgePoint,
+    RidgeTopologyRole,
+};
+pub use ridgemap_topology::{
+    RidgeMapTopologyDiagnostic, RidgeMapTopologyDiagnosticReason, RidgeMapTopologyDiagnosticStatus,
+    ridgemap_derived_endpoints, ridgemap_derived_soft_topology, ridgemap_derived_topology,
+    ridgemap_topology_diagnostics,
+};
 pub use topology_match::{
     AnchorDescriptorMatch, AnchorDescriptorSupport, EndpointTopologyMatch, EndpointTopologySupport,
-    RidgeFlowCell, SoftTopologyMatch, SoftTopologySupport, TopologyAnchorDescriptor,
-    TopologyAnchorKind, TopologyEventSupport, TopologyHypothesisStats, TopologyPatchEvidence,
-    TopologyPromotionCandidate, TopologyPromotionConfig, apply_combined_topology_promotion,
-    apply_topology_promotion_candidate, average_hamming_distance, average_spectral_distance,
+    RidgeFlowCell, SoftHardTopologyMatch, SoftHardTopologySupport, SoftTopologyMatch,
+    SoftTopologySupport, TopologyAnchorDescriptor, TopologyAnchorKind, TopologyEventSupport,
+    TopologyHypothesisStats, TopologyPatchEvidence, TopologyPromotionCandidate,
+    TopologyPromotionConfig, apply_combined_topology_promotion, apply_topology_promotion_candidate,
+    average_hamming_distance, average_spectral_distance,
     best_combined_topology_promotion_candidate, circular_direction_error,
     combined_topology_promotion_candidate_gate, combined_topology_promotion_descriptor_gate,
     combined_topology_support_promotes, direction_set_error, endpoint_topology_transform_support,
-    soft_topology_transform_support, topology_anchor_descriptors, topology_anchor_kind_name,
-    topology_anchor_sample_position, topology_anchor_transform_support, topology_anchors_by_patch,
+    soft_hard_bifurcation_transform_support, soft_topology_transform_support,
+    topology_anchor_descriptors, topology_anchor_kind_name, topology_anchor_sample_position,
+    topology_anchor_transform_support, topology_anchors_by_patch,
     topology_combined_weighted_support, topology_event_anchor, topology_gap_lengths_compatible,
     topology_hypothesis_stats, topology_transform_support, topology_weighted_support,
 };

@@ -115,12 +115,6 @@ pub fn topology_promotion_candidate_should_replace(
     if combined_gain < 1.0 {
         return false;
     }
-    if candidate.orientation_rms_degrees > current.orientation_rms_degrees + 2.0 {
-        return false;
-    }
-    if candidate.pair_distance_rms > current.pair_distance_rms + 0.75 {
-        return false;
-    }
     if candidate.residual_rms > current.residual_rms + 1.0 {
         return false;
     }
@@ -268,8 +262,6 @@ pub fn combined_topology_promotion_descriptor_gate(
         && edge.inliers >= config.min_inliers
         && edge.average_hamming <= config.max_hamming
         && edge.residual_rms <= config.max_residual
-        && edge.orientation_rms_degrees <= config.max_orientation_rms_degrees
-        && edge.pair_distance_rms <= config.max_pair_distance_rms
 }
 
 #[must_use]
@@ -280,8 +272,6 @@ pub fn combined_topology_promotion_candidate_gate(
     candidate.inliers >= config.min_inliers
         && candidate.average_hamming <= config.max_hamming
         && candidate.residual_rms <= config.max_residual
-        && candidate.orientation_rms_degrees <= config.max_orientation_rms_degrees
-        && candidate.pair_distance_rms <= config.max_pair_distance_rms
 }
 
 #[must_use]

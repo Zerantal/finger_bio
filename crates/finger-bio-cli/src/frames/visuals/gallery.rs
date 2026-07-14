@@ -4,8 +4,8 @@ use std::path::Path;
 use crate::image_output::{gray_to_rgb, save_rgb_png};
 
 use super::drawing::{
-    draw_cross_rgb_fine, draw_rgb_arrow_fine, draw_rgb_circle_fine, draw_rgb_line_fine,
-    fill_rect_rgb,
+    draw_cross_rgb_fine, draw_filled_rgb_circle_fine, draw_rgb_arrow_fine, draw_rgb_circle_fine,
+    draw_rgb_line_fine, fill_rect_rgb,
 };
 use super::flow::write_frame_flow_png;
 use super::{AppResult, GrayImage};
@@ -62,6 +62,12 @@ pub(in crate::frames) enum GalleryAnnotation {
         radius: f64,
         color: [u8; 3],
         width: usize,
+    },
+    FilledCircle {
+        x: f64,
+        y: f64,
+        radius: f64,
+        color: [u8; 3],
     },
 }
 
@@ -145,10 +151,12 @@ pub(in crate::frames) fn write_frame_gallery_assets(
     tiles: &[GalleryTile],
 ) -> AppResult<FrameGallery> {
     const SCALE: usize = 4;
+    const NATIVE_HIGH_RES_SKELETON_CAPTION: &str = "Raw topology skeleton high-res";
+    const NATIVE_HIGH_RES_SKELETON_FILE: &str = "raw-topology-skeleton-high-res-native.png";
 
     let frame_dir = output.join(name);
     fs::create_dir_all(&frame_dir)?;
-    let mut assets = Vec::with_capacity(tiles.len());
+    let mut assets = Vec::with_capacity(tiles.len() + 1);
     for tile in tiles {
         let file_name = format!("{}.png", gallery_tile_slug(tile.caption));
         let (width, height, pixels) = render_gallery_tile(tile, SCALE);
@@ -158,6 +166,19 @@ pub(in crate::frames) fn write_frame_gallery_assets(
             relative_path: format!("{name}/{file_name}"),
             legend: tile.legend.clone(),
         });
+        if tile.caption == NATIVE_HIGH_RES_SKELETON_CAPTION {
+            save_rgb_png(
+                &frame_dir.join(NATIVE_HIGH_RES_SKELETON_FILE),
+                tile.width,
+                tile.height,
+                &tile.pixels,
+            )?;
+            assets.push(GalleryAsset {
+                caption: "Raw topology skeleton high-res native",
+                relative_path: format!("{name}/{NATIVE_HIGH_RES_SKELETON_FILE}"),
+                legend: tile.legend.clone(),
+            });
+        }
     }
     let flow_relative_path = write_frame_flow_png(output, name, tiles)?;
     Ok(FrameGallery {
@@ -298,6 +319,20 @@ fn draw_gallery_annotations(
                 map_y(y),
                 radius * scale as f64,
                 line_width,
+                color,
+            ),
+            GalleryAnnotation::FilledCircle {
+                x,
+                y,
+                radius,
+                color,
+            } => draw_filled_rgb_circle_fine(
+                pixels,
+                width,
+                height,
+                map_x(x),
+                map_y(y),
+                radius * scale as f64,
                 color,
             ),
         }

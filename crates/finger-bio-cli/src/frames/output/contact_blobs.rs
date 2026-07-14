@@ -3,10 +3,14 @@ use std::collections::VecDeque;
 
 const CONTACT_BLOB_MIN_AREA: usize = 4;
 const CONTACT_BLOB_STABLE_MAX_CENTROID_ERROR: f64 = 4.0;
+const CONTACT_BLOB_STABLE_MAX_ANCHOR_ERROR: f64 = 5.0;
+const CONTACT_BLOB_STABLE_MAX_RELATIVE_ERROR: f64 = 4.0;
+const CONTACT_BLOB_STABLE_MAX_ORIENTATION_ERROR: f64 = 45.0_f64.to_radians();
+const CONTACT_BLOB_ANCHOR_SUPPORT_WEIGHT: f64 = 0.50;
 
 const CONTACT_MASKS: [ContactMaskSpec; 2] = [
-    ContactMaskSpec::new("contact-peak-98th", ContactMaskKind::Peak, 0.98),
-    ContactMaskSpec::new("contact-low-98th", ContactMaskKind::Low, 0.98),
+    ContactMaskSpec::new("contact-peak-95th", ContactMaskKind::Peak, 0.95),
+    ContactMaskSpec::new("contact-low-95th", ContactMaskKind::Low, 0.95),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,6 +101,10 @@ struct ContactBlobMatch {
     first: usize,
     second: usize,
     centroid_error: f64,
+    anchor_error: Option<f64>,
+    relative_vector_error: Option<f64>,
+    orientation_error: Option<f64>,
+    area_ratio: f64,
     score: f64,
 }
 
@@ -235,6 +243,9 @@ fn write_contact_blob_stability_csv(
         "anchor_b",
         "anchor_error_px",
         "relative_vector_error_px",
+        "relative_orientation_error_deg",
+        "area_ratio",
+        "anchor_relative_score",
         "support_score",
         "stable",
     ])?;
@@ -270,8 +281,17 @@ fn write_contact_blob_stability_csv(
                     .map_or_else(String::new, |anchor| {
                         format!("{}:{}:{}", anchor.source, anchor.kind, anchor.index)
                     }),
-                String::new(),
-                String::new(),
+                matched
+                    .anchor_error
+                    .map_or_else(String::new, |value| format!("{value:.2}")),
+                matched
+                    .relative_vector_error
+                    .map_or_else(String::new, |value| format!("{value:.2}")),
+                matched
+                    .orientation_error
+                    .map_or_else(String::new, |value| format!("{:.2}", value.to_degrees())),
+                format!("{:.3}", matched.area_ratio),
+                format!("{:.4}", contact_blob_anchor_relative_score(&matched)),
                 format!("{:.4}", matched.score),
                 yes_no(contact_blob_match_is_stable(&matched)).to_owned(),
             ])?;
@@ -425,6 +445,15 @@ fn contact_topology_anchors(frame: &FrameInput) -> Vec<ContactTopologyAnchor> {
             event.y,
         ));
     }
+    for (index, event) in frame.ridgemap_topology.iter().enumerate() {
+        anchors.push(contact_anchor(
+            index,
+            "ridgemap",
+            topology_kind_name(event.kind),
+            event.x,
+            event.y,
+        ));
+    }
     for (index, event) in frame.topology_junction_candidates.iter().enumerate() {
         anchors.push(contact_anchor(
             index,
@@ -447,6 +476,15 @@ fn contact_topology_anchors(frame: &FrameInput) -> Vec<ContactTopologyAnchor> {
         anchors.push(contact_anchor(
             index,
             "endpoint",
+            endpoint_class_name(endpoint.class),
+            endpoint.x,
+            endpoint.y,
+        ));
+    }
+    for (index, endpoint) in frame.ridgemap_endpoints.iter().enumerate() {
+        anchors.push(contact_anchor(
+            index,
+            "ridgemap_endpoint",
             endpoint_class_name(endpoint.class),
             endpoint.x,
             endpoint.y,
@@ -497,11 +535,25 @@ fn contact_blob_matches(
             }
             let centroid_error =
                 (predicted_x - second.centroid_x).hypot(predicted_y - second.centroid_y);
-            let score = contact_blob_match_score(centroid_error);
+            let (anchor_error, relative_vector_error, orientation_error) =
+                contact_blob_anchor_relative_errors(first, second, transform);
+            let area_ratio =
+                first.area.min(second.area) as f64 / first.area.max(second.area) as f64;
+            let score = contact_blob_match_score(
+                centroid_error,
+                anchor_error,
+                relative_vector_error,
+                orientation_error,
+                area_ratio,
+            );
             candidates.push(ContactBlobMatch {
                 first: first_index,
                 second: second_index,
                 centroid_error,
+                anchor_error,
+                relative_vector_error,
+                orientation_error,
+                area_ratio,
                 score,
             });
         }
@@ -526,10 +578,105 @@ fn contact_blob_matches(
 
 fn contact_blob_match_is_stable(candidate: &ContactBlobMatch) -> bool {
     candidate.centroid_error <= CONTACT_BLOB_STABLE_MAX_CENTROID_ERROR
+        || contact_blob_anchor_relative_score(candidate) >= 0.60
 }
 
-fn contact_blob_match_score(centroid_error: f64) -> f64 {
-    (1.0 - centroid_error / CONTACT_BLOB_STABLE_MAX_CENTROID_ERROR).clamp(0.0, 1.0)
+fn contact_blob_match_score(
+    centroid_error: f64,
+    anchor_error: Option<f64>,
+    relative_vector_error: Option<f64>,
+    orientation_error: Option<f64>,
+    area_ratio: f64,
+) -> f64 {
+    let centroid_score =
+        (1.0 - centroid_error / CONTACT_BLOB_STABLE_MAX_CENTROID_ERROR).clamp(0.0, 1.0);
+    let anchor_score = contact_blob_anchor_score(
+        anchor_error,
+        relative_vector_error,
+        orientation_error,
+        area_ratio,
+    );
+    centroid_score + CONTACT_BLOB_ANCHOR_SUPPORT_WEIGHT * anchor_score
+}
+
+fn contact_blob_anchor_relative_score(candidate: &ContactBlobMatch) -> f64 {
+    contact_blob_anchor_score(
+        candidate.anchor_error,
+        candidate.relative_vector_error,
+        candidate.orientation_error,
+        candidate.area_ratio,
+    )
+}
+
+fn contact_blob_anchor_score(
+    anchor_error: Option<f64>,
+    relative_vector_error: Option<f64>,
+    orientation_error: Option<f64>,
+    area_ratio: f64,
+) -> f64 {
+    let (Some(anchor_error), Some(relative_error), Some(orientation_error)) =
+        (anchor_error, relative_vector_error, orientation_error)
+    else {
+        return 0.0;
+    };
+    let anchor_score = (1.0 - anchor_error / CONTACT_BLOB_STABLE_MAX_ANCHOR_ERROR).clamp(0.0, 1.0);
+    let relative_score =
+        (1.0 - relative_error / CONTACT_BLOB_STABLE_MAX_RELATIVE_ERROR).clamp(0.0, 1.0);
+    let orientation_score =
+        (1.0 - orientation_error / CONTACT_BLOB_STABLE_MAX_ORIENTATION_ERROR).clamp(0.0, 1.0);
+    anchor_score * relative_score * orientation_score * area_ratio.clamp(0.0, 1.0)
+}
+
+fn contact_blob_anchor_relative_errors(
+    first: &ContactBlob,
+    second: &ContactBlob,
+    transform: SimilarityTransform,
+) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let (Some(first_anchor), Some(second_anchor)) = (
+        first.nearest_anchor.as_ref(),
+        second.nearest_anchor.as_ref(),
+    ) else {
+        return (None, None, None);
+    };
+    if !contact_topology_anchor_compatible(first_anchor, second_anchor) {
+        return (None, None, None);
+    }
+    let (predicted_anchor_x, predicted_anchor_y) =
+        transform.transform_point(first_anchor.x, first_anchor.y);
+    let anchor_error =
+        (predicted_anchor_x - second_anchor.x).hypot(predicted_anchor_y - second_anchor.y);
+    let cos = transform.angle.cos();
+    let sin = transform.angle.sin();
+    let predicted_relative_x = first.anchor_dx * cos - first.anchor_dy * sin;
+    let predicted_relative_y = first.anchor_dx * sin + first.anchor_dy * cos;
+    let relative_error =
+        (predicted_relative_x - second.anchor_dx).hypot(predicted_relative_y - second.anchor_dy);
+    let orientation_error = axial_angle_delta(
+        second.anchor_bearing,
+        first.anchor_bearing + transform.angle,
+    );
+    (
+        Some(anchor_error),
+        Some(relative_error),
+        Some(orientation_error),
+    )
+}
+
+fn contact_topology_anchor_compatible(
+    first: &ContactTopologyAnchor,
+    second: &ContactTopologyAnchor,
+) -> bool {
+    first.kind == second.kind
+        && matches!(
+            (first.source, second.source),
+            ("ridgemap", "ridgemap")
+                | ("ridgemap_endpoint", "ridgemap_endpoint")
+                | ("hard", "hard")
+                | ("endpoint", "endpoint")
+                | ("soft", "soft")
+                | ("junction_candidate", "junction_candidate")
+                | ("trace_junction_candidate", "trace_junction_candidate")
+        )
 }
 
 fn summarize_contact_blob_matches(matches: &[ContactBlobMatch]) -> ContactBlobSupportSummary {
@@ -537,10 +684,19 @@ fn summarize_contact_blob_matches(matches: &[ContactBlobMatch]) -> ContactBlobSu
         matches: matches.len(),
         weighted_support: matches.iter().map(|matched| matched.score).sum(),
         mean_centroid_error: mean(matches.iter().map(|matched| matched.centroid_error)),
-        mean_anchor_error: f64::NAN,
-        mean_relative_error: f64::NAN,
-        mean_orientation_error_degrees: f64::NAN,
-        mean_area_ratio: f64::NAN,
+        mean_anchor_error: mean(matches.iter().filter_map(|matched| matched.anchor_error)),
+        mean_relative_error: mean(
+            matches
+                .iter()
+                .filter_map(|matched| matched.relative_vector_error),
+        ),
+        mean_orientation_error_degrees: mean(
+            matches
+                .iter()
+                .filter_map(|matched| matched.orientation_error)
+                .map(f64::to_degrees),
+        ),
+        mean_area_ratio: mean(matches.iter().map(|matched| matched.area_ratio)),
     }
 }
 

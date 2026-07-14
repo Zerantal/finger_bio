@@ -6,9 +6,10 @@ pub(super) fn write_frame_hypothesis_csv(
     edges: &[MosaicEdge],
     matching: MatchConfig,
     measurement: EdgeMeasurementConfig,
+    source: TopologyFeatureSource,
 ) -> AppResult<()> {
     let config = topology_promotion_config();
-    let anchor_descriptors = frame_topology_anchor_descriptors(frames);
+    let anchor_descriptors = frame_topology_anchor_descriptors(frames, source);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
     let mut ordered: Vec<_> = edges.iter().collect();
     ordered.sort_by(|left, right| {
@@ -19,6 +20,7 @@ pub(super) fn write_frame_hypothesis_csv(
     });
     let mut hypotheses_writer = csv::Writer::from_path(output_dir.join("hypothesis-pairwise.csv"))?;
     hypotheses_writer.write_record([
+        "topology_source",
         "a",
         "b",
         "edge_accepted",
@@ -57,6 +59,11 @@ pub(super) fn write_frame_hypothesis_csv(
         "soft_weighted_support",
         "mean_soft_position_error",
         "mean_soft_direction_error_deg",
+        "soft_hard_bifurcation_support",
+        "soft_hard_geometry_support",
+        "soft_hard_weighted_support",
+        "mean_soft_hard_position_error",
+        "mean_soft_hard_direction_error_deg",
         "contact_blob_matches",
         "contact_blob_weighted_support",
         "contact_blob_mean_anchor_error",
@@ -95,6 +102,22 @@ pub(super) fn write_frame_hypothesis_csv(
         "position_error",
         "direction_error_deg",
         "length_error",
+        "score",
+    ])?;
+    let mut soft_hard_matches_writer =
+        csv::Writer::from_path(output_dir.join("hypothesis-soft-hard-matches.csv"))?;
+    soft_hard_matches_writer.write_record([
+        "a",
+        "b",
+        "hypothesis_rank",
+        "match_index",
+        "soft_frame",
+        "soft_event",
+        "hard_frame",
+        "hard_event",
+        "geometry_consistent",
+        "position_error",
+        "direction_error_deg",
         "score",
     ])?;
     let mut endpoint_matches_writer =
@@ -139,20 +162,28 @@ pub(super) fn write_frame_hypothesis_csv(
         );
         for (rank, hypothesis) in ransac.hypotheses.iter().enumerate() {
             let hard_support = topology_transform_support(
-                &frames[edge.a].topology,
-                &frames[edge.b].topology,
+                topology_events_for_frame(&frames[edge.a], source),
+                topology_events_for_frame(&frames[edge.b], source),
                 hypothesis.transform,
                 5.0,
             );
             let soft_support = soft_topology_transform_support(
-                &frames[edge.a].topology_soft,
-                &frames[edge.b].topology_soft,
+                topology_soft_for_frame(&frames[edge.a], source),
+                topology_soft_for_frame(&frames[edge.b], source),
                 hypothesis.transform,
                 6.0,
             );
+            let soft_hard_support = soft_hard_bifurcation_transform_support(
+                topology_soft_for_frame(&frames[edge.a], source),
+                topology_events_for_frame(&frames[edge.a], source),
+                topology_soft_for_frame(&frames[edge.b], source),
+                topology_events_for_frame(&frames[edge.b], source),
+                hypothesis.transform,
+                5.0,
+            );
             let endpoint_support = endpoint_topology_transform_support(
-                &frames[edge.a].topology_endpoints,
-                &frames[edge.b].topology_endpoints,
+                topology_endpoints_for_frame(&frames[edge.a], source),
+                topology_endpoints_for_frame(&frames[edge.b], source),
                 hypothesis.transform,
                 5.0,
                 35.0_f64.to_radians(),
@@ -174,11 +205,13 @@ pub(super) fn write_frame_hypothesis_csv(
             let combined_weighted = topology_combined_weighted_support(
                 topology_weighted,
                 anchor_support.weighted_support,
+                soft_hard_support.weighted_support,
                 config,
             );
             let contact_support =
                 contact_blob_support_summary(frames, edge.a, edge.b, hypothesis.transform);
             hypotheses_writer.write_record([
+                topology_feature_source_name(source).to_owned(),
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted).to_owned(),
@@ -228,6 +261,11 @@ pub(super) fn write_frame_hypothesis_csv(
                 format!("{:.4}", soft_support.weighted_support),
                 format!("{:.2}", soft_support.mean_position_error),
                 format!("{:.2}", soft_support.mean_direction_error_degrees),
+                soft_hard_support.bifurcation_support.to_string(),
+                soft_hard_support.geometry_support.to_string(),
+                format!("{:.4}", soft_hard_support.weighted_support),
+                format!("{:.2}", soft_hard_support.mean_position_error),
+                format!("{:.2}", soft_hard_support.mean_direction_error_degrees),
                 contact_support.matches.to_string(),
                 format!("{:.4}", contact_support.weighted_support),
                 finite_or_blank(contact_support.mean_anchor_error),
@@ -241,8 +279,10 @@ pub(super) fn write_frame_hypothesis_csv(
                     frame_name(edge.b),
                     (rank + 1).to_string(),
                     match_index.to_string(),
-                    soft_topology_kind_name(frames[edge.a].topology_soft[soft_match.first].kind)
-                        .to_owned(),
+                    soft_topology_kind_name(
+                        topology_soft_for_frame(&frames[edge.a], source)[soft_match.first].kind,
+                    )
+                    .to_owned(),
                     soft_match.first.to_string(),
                     soft_match.second.to_string(),
                     yes_no(soft_match.geometry_consistent).to_owned(),
@@ -250,6 +290,38 @@ pub(super) fn write_frame_hypothesis_csv(
                     format!("{:.2}", soft_match.direction_error_degrees),
                     format!("{:.2}", soft_match.length_error),
                     format!("{:.5}", soft_match.score),
+                ])?;
+            }
+            for (match_index, soft_hard_match) in soft_hard_support.matches.iter().enumerate() {
+                let (soft_frame, soft_event, hard_frame, hard_event) = if soft_hard_match.soft_first
+                {
+                    (
+                        frame_name(edge.a),
+                        soft_hard_match.soft_index,
+                        frame_name(edge.b),
+                        soft_hard_match.hard_index,
+                    )
+                } else {
+                    (
+                        frame_name(edge.b),
+                        soft_hard_match.soft_index,
+                        frame_name(edge.a),
+                        soft_hard_match.hard_index,
+                    )
+                };
+                soft_hard_matches_writer.write_record([
+                    frame_name(edge.a),
+                    frame_name(edge.b),
+                    (rank + 1).to_string(),
+                    match_index.to_string(),
+                    soft_frame,
+                    soft_event.to_string(),
+                    hard_frame,
+                    hard_event.to_string(),
+                    yes_no(soft_hard_match.geometry_consistent).to_owned(),
+                    format!("{:.2}", soft_hard_match.position_error),
+                    format!("{:.2}", soft_hard_match.direction_error_degrees),
+                    format!("{:.5}", soft_hard_match.score),
                 ])?;
             }
             for (match_index, endpoint_match) in endpoint_support.matches.iter().enumerate() {
@@ -299,6 +371,7 @@ pub(super) fn write_frame_hypothesis_csv(
     hypotheses_writer.flush()?;
     inliers_writer.flush()?;
     soft_matches_writer.flush()?;
+    soft_hard_matches_writer.flush()?;
     endpoint_matches_writer.flush()?;
     anchor_matches_writer.flush()?;
     Ok(())
@@ -310,8 +383,9 @@ pub(super) fn write_frame_topology_hypothesis_summary_csv(
     edges: &[MosaicEdge],
     matching: MatchConfig,
     measurement: EdgeMeasurementConfig,
+    source: TopologyFeatureSource,
 ) -> AppResult<()> {
-    let evidence = frame_topology_evidence(frames);
+    let evidence = frame_topology_evidence(frames, source);
     let config = topology_promotion_config();
     let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
     let anchors_by_frame = topology_anchors_by_item(frames.len(), &anchor_descriptors);
@@ -324,6 +398,7 @@ pub(super) fn write_frame_topology_hypothesis_summary_csv(
     });
     let mut writer = csv::Writer::from_path(output_dir.join("topology-hypothesis-summary.csv"))?;
     writer.write_record([
+        "topology_source",
         "a",
         "b",
         "edge_accepted",
@@ -412,6 +487,7 @@ pub(super) fn write_frame_topology_hypothesis_summary_csv(
                 &best_hypothesis.inliers,
             );
             writer.write_record([
+                topology_feature_source_name(source).to_owned(),
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted).to_owned(),
@@ -450,6 +526,7 @@ pub(super) fn write_frame_topology_hypothesis_summary_csv(
             ])?;
         } else {
             writer.write_record([
+                topology_feature_source_name(source).to_owned(),
                 frame_name(edge.a),
                 frame_name(edge.b),
                 yes_no(edge.accepted).to_owned(),

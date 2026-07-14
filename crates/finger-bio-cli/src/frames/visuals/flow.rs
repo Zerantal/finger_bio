@@ -117,6 +117,12 @@ fn flow_node_specs() -> Vec<FlowNodeSpec> {
             y: 80,
         },
         FlowNodeSpec {
+            id: "topology_binary_cleaned",
+            caption: "Topology binary cleaned",
+            x: 716,
+            y: 140,
+        },
+        FlowNodeSpec {
             id: "keypoints",
             caption: "Descriptor keypoints",
             x: 488,
@@ -138,7 +144,7 @@ fn flow_node_specs() -> Vec<FlowNodeSpec> {
             id: "topology_evidence",
             caption: "Topology evidence",
             x: 716,
-            y: 220,
+            y: 380,
         },
         FlowNodeSpec {
             id: "topology_orientation",
@@ -246,11 +252,15 @@ fn flow_edge_specs() -> Vec<FlowEdgeSpec> {
             to: "topology_evidence",
         },
         FlowEdgeSpec {
+            from: "topology_binary",
+            to: "topology_binary_cleaned",
+        },
+        FlowEdgeSpec {
             from: "topology_uncertainty",
             to: "topology_evidence",
         },
         FlowEdgeSpec {
-            from: "topology_binary",
+            from: "topology_binary_cleaned",
             to: "skeleton",
         },
         FlowEdgeSpec {
@@ -383,6 +393,7 @@ fn flow_bus_x(source: &FlowNodeSpec, targets: &[&FlowNodeSpec], node_width: usiz
     } else {
         let offset: f64 = match source.id {
             "topology_binary" => 12.0,
+            "topology_binary_cleaned" => 18.0,
             "topology_uncertainty" => 24.0,
             "keypoints" => 36.0,
             "foreground" => 36.0,

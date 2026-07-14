@@ -59,11 +59,13 @@ pub(in crate::frames) fn write_frame_topology_anchor_pairwise_csv(
     output_dir: &Path,
     frames: &[FrameInput],
     edges: &[MosaicEdge],
+    source: TopologyFeatureSource,
 ) -> AppResult<()> {
-    let anchor_descriptors = frame_topology_anchor_descriptors(frames);
+    let anchor_descriptors = frame_topology_anchor_descriptors(frames, source);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
     let mut writer = csv::Writer::from_path(output_dir.join("topology-anchor-pairwise.csv"))?;
     writer.write_record([
+        "topology_source",
         "a",
         "b",
         "edge_accepted",
@@ -84,6 +86,7 @@ pub(in crate::frames) fn write_frame_topology_anchor_pairwise_csv(
             35.0_f64.to_radians(),
         );
         writer.write_record([
+            topology_feature_source_name(source).to_owned(),
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted).to_owned(),
@@ -103,12 +106,14 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
     output_dir: &Path,
     frames: &[FrameInput],
     edges: &[MosaicEdge],
+    source: TopologyFeatureSource,
 ) -> AppResult<()> {
-    let anchor_descriptors = frame_topology_anchor_descriptors(frames);
+    let anchor_descriptors = frame_topology_anchor_descriptors(frames, source);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
     let config = topology_promotion_config();
     let mut writer = csv::Writer::from_path(output_dir.join("topology-pairwise.csv"))?;
     writer.write_record([
+        "topology_source",
         "a",
         "b",
         "edge_accepted",
@@ -130,17 +135,53 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
         "mean_anchor_descriptor_position_error",
         "mean_anchor_descriptor_direction_error_deg",
         "mean_anchor_descriptor_distance_deg",
+        "soft_hard_bifurcation_support",
+        "soft_hard_weighted_support",
+        "mean_soft_hard_position_error",
+        "mean_soft_hard_direction_error_deg",
+        "legacy_topology_weighted_support",
+        "legacy_bifurcation_support",
+        "legacy_ordinary_endpoint_support",
+        "ridgemap_topology_weighted_support",
+        "ridgemap_bifurcation_support",
+        "ridgemap_ordinary_endpoint_support",
     ])?;
     for edge in edges {
         let hard_support = topology_transform_support(
+            topology_events_for_frame(&frames[edge.a], source),
+            topology_events_for_frame(&frames[edge.b], source),
+            edge.transform_ab,
+            5.0,
+        );
+        let endpoint_support = endpoint_topology_transform_support(
+            topology_endpoints_for_frame(&frames[edge.a], source),
+            topology_endpoints_for_frame(&frames[edge.b], source),
+            edge.transform_ab,
+            5.0,
+            35.0_f64.to_radians(),
+        );
+        let legacy_hard_support = topology_transform_support(
             &frames[edge.a].topology,
             &frames[edge.b].topology,
             edge.transform_ab,
             5.0,
         );
-        let endpoint_support = endpoint_topology_transform_support(
+        let legacy_endpoint_support = endpoint_topology_transform_support(
             &frames[edge.a].topology_endpoints,
             &frames[edge.b].topology_endpoints,
+            edge.transform_ab,
+            5.0,
+            35.0_f64.to_radians(),
+        );
+        let ridgemap_hard_support = topology_transform_support(
+            &frames[edge.a].ridgemap_topology,
+            &frames[edge.b].ridgemap_topology,
+            edge.transform_ab,
+            5.0,
+        );
+        let ridgemap_endpoint_support = endpoint_topology_transform_support(
+            &frames[edge.a].ridgemap_endpoints,
+            &frames[edge.b].ridgemap_endpoints,
             edge.transform_ab,
             5.0,
             35.0_f64.to_radians(),
@@ -153,18 +194,40 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
             45.0_f64.to_radians(),
             35.0_f64.to_radians(),
         );
+        let soft_hard_support = soft_hard_bifurcation_transform_support(
+            topology_soft_for_frame(&frames[edge.a], source),
+            topology_events_for_frame(&frames[edge.a], source),
+            topology_soft_for_frame(&frames[edge.b], source),
+            topology_events_for_frame(&frames[edge.b], source),
+            edge.transform_ab,
+            5.0,
+        );
         let topology_weighted = topology_weighted_support(
             hard_support.ending,
             hard_support.bifurcation,
             hard_support.gap,
             endpoint_support.ordinary_support,
         );
+        let legacy_topology_weighted = topology_weighted_support(
+            legacy_hard_support.ending,
+            legacy_hard_support.bifurcation,
+            legacy_hard_support.gap,
+            legacy_endpoint_support.ordinary_support,
+        );
+        let ridgemap_topology_weighted = topology_weighted_support(
+            ridgemap_hard_support.ending,
+            ridgemap_hard_support.bifurcation,
+            ridgemap_hard_support.gap,
+            ridgemap_endpoint_support.ordinary_support,
+        );
         let combined_weighted = topology_combined_weighted_support(
             topology_weighted,
             anchor_support.weighted_support,
+            soft_hard_support.weighted_support,
             config,
         );
         writer.write_record([
+            topology_feature_source_name(source).to_owned(),
             frame_name(edge.a),
             frame_name(edge.b),
             yes_no(edge.accepted).to_owned(),
@@ -190,6 +253,16 @@ pub(in crate::frames) fn write_frame_topology_pairwise_csv(
             format!("{:.2}", anchor_support.mean_position_error),
             format!("{:.2}", anchor_support.mean_direction_error_degrees),
             format!("{:.2}", anchor_support.mean_descriptor_distance_degrees),
+            soft_hard_support.bifurcation_support.to_string(),
+            format!("{:.4}", soft_hard_support.weighted_support),
+            format!("{:.2}", soft_hard_support.mean_position_error),
+            format!("{:.2}", soft_hard_support.mean_direction_error_degrees),
+            legacy_topology_weighted.to_string(),
+            legacy_hard_support.bifurcation.to_string(),
+            legacy_endpoint_support.ordinary_support.to_string(),
+            ridgemap_topology_weighted.to_string(),
+            ridgemap_hard_support.bifurcation.to_string(),
+            ridgemap_endpoint_support.ordinary_support.to_string(),
         ])?;
     }
     writer.flush()?;

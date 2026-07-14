@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-use super::{PATCH_RADIUS, PATCH_SIDE};
+use super::{PATCH_RADIUS, PATCH_SIDE, TopologyThinningAlgorithm};
 
 pub(super) fn remove_small_skeleton_components(
     skeleton: &mut [bool],
@@ -34,6 +34,7 @@ pub(super) fn remove_small_skeleton_components(
     }
 }
 
+#[cfg(test)]
 pub(super) fn prune_short_terminal_skeleton_branches(
     skeleton: &mut [bool],
     width: usize,
@@ -167,18 +168,84 @@ pub(super) fn skeletonize_patch(binary: &[bool]) -> Vec<bool> {
     skeleton
 }
 
+const SKELETONIZATION_PADDING: usize = 4;
+// const SKELETONIZATION_PADDING_MODE: SkeletonizationPaddingMode =
+//     SkeletonizationPaddingMode::ReplicatedEdge;
+const SKELETONIZATION_PADDING_MODE: SkeletonizationPaddingMode =
+    SkeletonizationPaddingMode::BlackBorder;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)]
+enum SkeletonizationPaddingMode {
+    ReplicatedEdge,
+    BlackBorder,
+    WhiteBorder,
+}
+
+#[cfg(test)]
 pub(super) fn skeletonize_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
-    let padded_width = width + 2;
-    let padded_height = height + 2;
-    let mut skeleton = vec![false; padded_width * padded_height];
-    for y in 0..height {
-        for x in 0..width {
-            skeleton[(y + 1) * padded_width + x + 1] = binary[y * width + x];
-        }
+    skeletonize_binary_with_algorithm(binary, width, height, TopologyThinningAlgorithm::ZhangSuen)
+}
+
+pub(super) struct ScaledSkeleton {
+    pub skeleton: Vec<bool>,
+    pub high_res_skeleton: Vec<bool>,
+    pub high_res_width: usize,
+    pub high_res_height: usize,
+    pub scale: usize,
+}
+
+pub(super) fn skeletonize_binary_scaled(
+    binary: &[bool],
+    width: usize,
+    height: usize,
+    algorithm: TopologyThinningAlgorithm,
+    scale: usize,
+) -> ScaledSkeleton {
+    let scale = scale.max(1);
+    if scale == 1 {
+        let skeleton = skeletonize_binary_with_algorithm(binary, width, height, algorithm);
+        return ScaledSkeleton {
+            high_res_skeleton: skeleton.clone(),
+            skeleton,
+            high_res_width: width,
+            high_res_height: height,
+            scale,
+        };
     }
+    let high_res_width = width * scale;
+    let high_res_height = height * scale;
+    let high_res_binary = upscale_binary_nearest(binary, width, height, scale);
+    let high_res_skeleton = skeletonize_binary_with_algorithm(
+        &high_res_binary,
+        high_res_width,
+        high_res_height,
+        algorithm,
+    );
+    let skeleton = project_high_res_skeleton_to_source(&high_res_skeleton, width, height, scale);
+    ScaledSkeleton {
+        skeleton,
+        high_res_skeleton,
+        high_res_width,
+        high_res_height,
+        scale,
+    }
+}
+
+pub(super) fn skeletonize_binary_with_algorithm(
+    binary: &[bool],
+    width: usize,
+    height: usize,
+    algorithm: TopologyThinningAlgorithm,
+) -> Vec<bool> {
+    let padded_width = width + SKELETONIZATION_PADDING * 2;
+    let padded_height = height + SKELETONIZATION_PADDING * 2;
+    let mut skeleton = padded_binary(binary, width, height, SKELETONIZATION_PADDING_MODE);
     loop {
-        let removed_step1 = thinning_pass_binary(&mut skeleton, padded_width, padded_height, true);
-        let removed_step2 = thinning_pass_binary(&mut skeleton, padded_width, padded_height, false);
+        let removed_step1 =
+            thinning_pass_binary(&mut skeleton, padded_width, padded_height, algorithm, true);
+        let removed_step2 =
+            thinning_pass_binary(&mut skeleton, padded_width, padded_height, algorithm, false);
         if removed_step1 + removed_step2 == 0 {
             break;
         }
@@ -186,16 +253,118 @@ pub(super) fn skeletonize_binary(binary: &[bool], width: usize, height: usize) -
     let mut cropped = vec![false; width * height];
     for y in 0..height {
         for x in 0..width {
-            cropped[y * width + x] = skeleton[(y + 1) * padded_width + x + 1];
+            cropped[y * width + x] = skeleton
+                [(y + SKELETONIZATION_PADDING) * padded_width + x + SKELETONIZATION_PADDING];
         }
     }
     cropped
+}
+
+fn upscale_binary_nearest(binary: &[bool], width: usize, height: usize, scale: usize) -> Vec<bool> {
+    debug_assert_eq!(binary.len(), width * height);
+    let scaled_width = width * scale;
+    let scaled_height = height * scale;
+    let mut scaled = vec![false; scaled_width * scaled_height];
+    for y in 0..scaled_height {
+        let source_y = y / scale;
+        for x in 0..scaled_width {
+            scaled[y * scaled_width + x] = binary[source_y * width + x / scale];
+        }
+    }
+    scaled
+}
+
+fn project_high_res_skeleton_to_source(
+    high_res_skeleton: &[bool],
+    width: usize,
+    height: usize,
+    scale: usize,
+) -> Vec<bool> {
+    let high_res_width = width * scale;
+    let mut projected = vec![false; width * height];
+    for (index, value) in high_res_skeleton.iter().enumerate() {
+        if !*value {
+            continue;
+        }
+        let x = (index % high_res_width) / scale;
+        let y = (index / high_res_width) / scale;
+        if x < width && y < height {
+            projected[y * width + x] = true;
+        }
+    }
+    projected
+}
+
+fn padded_binary(
+    binary: &[bool],
+    width: usize,
+    height: usize,
+    mode: SkeletonizationPaddingMode,
+) -> Vec<bool> {
+    match mode {
+        SkeletonizationPaddingMode::ReplicatedEdge => {
+            replicated_edge_padded_binary(binary, width, height)
+        }
+        SkeletonizationPaddingMode::BlackBorder => {
+            black_border_padded_binary(binary, width, height)
+        }
+        SkeletonizationPaddingMode::WhiteBorder => {
+            white_border_padded_binary(binary, width, height)
+        }
+    }
+}
+
+fn replicated_edge_padded_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
+    debug_assert_eq!(binary.len(), width * height);
+    let padded_width = width + SKELETONIZATION_PADDING * 2;
+    let padded_height = height + SKELETONIZATION_PADDING * 2;
+    let mut padded = vec![false; padded_width * padded_height];
+    for padded_y in 0..padded_height {
+        let source_y = padded_y
+            .saturating_sub(SKELETONIZATION_PADDING)
+            .min(height - 1);
+        for padded_x in 0..padded_width {
+            let source_x = padded_x
+                .saturating_sub(SKELETONIZATION_PADDING)
+                .min(width - 1);
+            padded[padded_y * padded_width + padded_x] = binary[source_y * width + source_x];
+        }
+    }
+    padded
+}
+
+fn black_border_padded_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
+    constant_border_padded_binary(binary, width, height, false)
+}
+
+fn white_border_padded_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
+    constant_border_padded_binary(binary, width, height, true)
+}
+
+fn constant_border_padded_binary(
+    binary: &[bool],
+    width: usize,
+    height: usize,
+    border_value: bool,
+) -> Vec<bool> {
+    debug_assert_eq!(binary.len(), width * height);
+    let padded_width = width + SKELETONIZATION_PADDING * 2;
+    let padded_height = height + SKELETONIZATION_PADDING * 2;
+    let mut padded = vec![border_value; padded_width * padded_height];
+    for y in 0..height {
+        let source_row = y * width;
+        let padded_row = (y + SKELETONIZATION_PADDING) * padded_width + SKELETONIZATION_PADDING;
+        padded[padded_row..padded_row + width]
+            .copy_from_slice(&binary[source_row..source_row + width]);
+    }
+    padded
 }
 
 fn thinning_pass_binary(
     skeleton: &mut [bool],
     width: usize,
     height: usize,
+    algorithm: TopologyThinningAlgorithm,
     first_subiteration: bool,
 ) -> usize {
     let mut to_remove = Vec::new();
@@ -206,29 +375,84 @@ fn thinning_pass_binary(
                 continue;
             }
             let neighbors = neighbor_ring_at(skeleton, width, x, y);
+            if thinning_candidate(algorithm, &neighbors, first_subiteration) {
+                to_remove.push(index);
+            }
+        }
+    }
+    let mut removed = 0;
+    for index in to_remove {
+        let x = index % width;
+        let y = index / width;
+        if local_removal_preserves_connectivity(skeleton, width, height, x, y) {
+            skeleton[index] = false;
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn thinning_candidate(
+    algorithm: TopologyThinningAlgorithm,
+    neighbors: &[bool; 8],
+    first_subiteration: bool,
+) -> bool {
+    match algorithm {
+        TopologyThinningAlgorithm::ZhangSuen => {
             let neighbor_count = neighbors.iter().filter(|value| **value).count();
-            if !(2..=6).contains(&neighbor_count) || binary_transition_count(&neighbors) != 1 {
-                continue;
+            if !(2..=6).contains(&neighbor_count) || binary_transition_count(neighbors) != 1 {
+                return false;
             }
             let north = neighbors[0];
             let east = neighbors[2];
             let south = neighbors[4];
             let west = neighbors[6];
-            let removable = if first_subiteration {
+            if first_subiteration {
                 !(north && east && south) && !(east && south && west)
             } else {
                 !(north && east && west) && !(north && south && west)
-            };
-            if removable {
-                to_remove.push(index);
             }
         }
+        TopologyThinningAlgorithm::GuoHall => {
+            guo_hall_thinning_candidate(neighbors, first_subiteration)
+        }
     }
-    let removed = to_remove.len();
-    for index in to_remove {
-        skeleton[index] = false;
+}
+
+fn guo_hall_thinning_candidate(neighbors: &[bool; 8], first_subiteration: bool) -> bool {
+    let p2 = neighbors[0];
+    let p3 = neighbors[1];
+    let p4 = neighbors[2];
+    let p5 = neighbors[3];
+    let p6 = neighbors[4];
+    let p7 = neighbors[5];
+    let p8 = neighbors[6];
+    let p9 = neighbors[7];
+    let c = usize::from(!p2 && (p3 || p4))
+        + usize::from(!p4 && (p5 || p6))
+        + usize::from(!p6 && (p7 || p8))
+        + usize::from(!p8 && (p9 || p2));
+    if c != 1 {
+        return false;
     }
-    removed
+    let n1 = usize::from(p9 || p2)
+        + usize::from(p3 || p4)
+        + usize::from(p5 || p6)
+        + usize::from(p7 || p8);
+    let n2 = usize::from(p2 || p3)
+        + usize::from(p4 || p5)
+        + usize::from(p6 || p7)
+        + usize::from(p8 || p9);
+    let n = n1.min(n2);
+    if !(2..=3).contains(&n) {
+        return false;
+    }
+    let m = if first_subiteration {
+        (p6 || p7 || !p9) && p8
+    } else {
+        (p2 || p3 || !p5) && p4
+    };
+    !m
 }
 
 pub(super) fn neighbor_ring_at(binary: &[bool], width: usize, x: usize, y: usize) -> [bool; 8] {
@@ -281,11 +505,77 @@ fn thinning_pass(skeleton: &mut [bool], first_subiteration: bool) -> usize {
             }
         }
     }
-    let removed = to_remove.len();
+    let mut removed = 0;
     for index in to_remove {
-        skeleton[index] = false;
+        let x = index % PATCH_SIDE;
+        let y = index / PATCH_SIDE;
+        if local_removal_preserves_connectivity(skeleton, PATCH_SIDE, PATCH_SIDE, x, y) {
+            skeleton[index] = false;
+            removed += 1;
+        }
     }
     removed
+}
+
+fn local_removal_preserves_connectivity(
+    binary: &[bool],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+) -> bool {
+    if x == 0 || y == 0 || x + 1 >= width || y + 1 >= height {
+        return false;
+    }
+    let mut local = [[false; 3]; 3];
+    for (local_y, sample_y) in (y - 1..=y + 1).enumerate() {
+        for (local_x, sample_x) in (x - 1..=x + 1).enumerate() {
+            local[local_y][local_x] = binary[sample_y * width + sample_x];
+        }
+    }
+    if !local[1][1] {
+        return false;
+    }
+    let before = local_component_count(&local);
+    local[1][1] = false;
+    let after = local_component_count(&local);
+    after <= before
+}
+
+fn local_component_count(local: &[[bool; 3]; 3]) -> usize {
+    let mut visited = [[false; 3]; 3];
+    let mut components = 0;
+    for y in 0..3 {
+        for x in 0..3 {
+            if visited[y][x] || !local[y][x] {
+                continue;
+            }
+            components += 1;
+            let mut stack = vec![(x, y)];
+            visited[y][x] = true;
+            while let Some((cx, cy)) = stack.pop() {
+                for dy in -1_isize..=1 {
+                    for dx in -1_isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let Some(nx) = cx.checked_add_signed(dx) else {
+                            continue;
+                        };
+                        let Some(ny) = cy.checked_add_signed(dy) else {
+                            continue;
+                        };
+                        if nx >= 3 || ny >= 3 || visited[ny][nx] || !local[ny][nx] {
+                            continue;
+                        }
+                        visited[ny][nx] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+        }
+    }
+    components
 }
 
 fn neighbor_ring(binary: &[bool], x: usize, y: usize) -> [bool; 8] {
@@ -373,6 +663,116 @@ mod tests {
                 .filter(|value| **value)
                 .count()
                 <= 1
+        );
+    }
+
+    #[test]
+    fn guo_hall_skeletonization_thins_a_solid_ridge() {
+        let width = 9;
+        let height = 9;
+        let mut binary = vec![false; width * height];
+        for y in 1..height - 1 {
+            for x in 3..=5 {
+                binary[y * width + x] = true;
+            }
+        }
+
+        let skeleton = skeletonize_binary_with_algorithm(
+            &binary,
+            width,
+            height,
+            TopologyThinningAlgorithm::GuoHall,
+        );
+
+        assert!(
+            skeleton.iter().filter(|value| **value).count()
+                < binary.iter().filter(|value| **value).count()
+        );
+        for y in 2..height - 2 {
+            assert!(
+                (3..=5).any(|x| skeleton[y * width + x]),
+                "row {y} should retain a centreline pixel"
+            );
+        }
+    }
+
+    #[test]
+    fn skeletonization_padding_replicates_nearest_edge_pixels() {
+        let width = 3;
+        let height = 2;
+        let binary = vec![
+            true, false, false, //
+            false, false, true,
+        ];
+
+        let padded = replicated_edge_padded_binary(&binary, width, height);
+        let padded_width = width + SKELETONIZATION_PADDING * 2;
+        let padded_height = height + SKELETONIZATION_PADDING * 2;
+
+        assert!(padded[0]);
+        assert!(!padded[SKELETONIZATION_PADDING + 1]);
+        assert!(padded[(padded_height - 1) * padded_width + padded_width - 1]);
+        assert_eq!(
+            padded[SKELETONIZATION_PADDING * padded_width + SKELETONIZATION_PADDING],
+            binary[0]
+        );
+        assert_eq!(
+            padded[(SKELETONIZATION_PADDING + 1) * padded_width + SKELETONIZATION_PADDING + 2],
+            binary[width + 2]
+        );
+    }
+
+    #[test]
+    fn skeletonization_padding_can_use_constant_black_border() {
+        let width = 3;
+        let height = 2;
+        let binary = vec![
+            true, false, false, //
+            false, false, true,
+        ];
+
+        let padded = black_border_padded_binary(&binary, width, height);
+        let padded_width = width + SKELETONIZATION_PADDING * 2;
+        let padded_height = height + SKELETONIZATION_PADDING * 2;
+
+        assert!(!padded[0]);
+        assert!(!padded[padded_width - 1]);
+        assert!(!padded[(padded_height - 1) * padded_width]);
+        assert!(!padded[padded_height * padded_width - 1]);
+        assert_eq!(
+            padded[SKELETONIZATION_PADDING * padded_width + SKELETONIZATION_PADDING],
+            binary[0]
+        );
+        assert_eq!(
+            padded[(SKELETONIZATION_PADDING + 1) * padded_width + SKELETONIZATION_PADDING + 2],
+            binary[width + 2]
+        );
+    }
+
+    #[test]
+    fn skeletonization_padding_can_use_constant_white_border() {
+        let width = 3;
+        let height = 2;
+        let binary = vec![
+            true, false, false, //
+            false, false, true,
+        ];
+
+        let padded = white_border_padded_binary(&binary, width, height);
+        let padded_width = width + SKELETONIZATION_PADDING * 2;
+        let padded_height = height + SKELETONIZATION_PADDING * 2;
+
+        assert!(padded[0]);
+        assert!(padded[padded_width - 1]);
+        assert!(padded[(padded_height - 1) * padded_width]);
+        assert!(padded[padded_height * padded_width - 1]);
+        assert_eq!(
+            padded[SKELETONIZATION_PADDING * padded_width + SKELETONIZATION_PADDING],
+            binary[0]
+        );
+        assert_eq!(
+            padded[(SKELETONIZATION_PADDING + 1) * padded_width + SKELETONIZATION_PADDING + 2],
+            binary[width + 2]
         );
     }
 }

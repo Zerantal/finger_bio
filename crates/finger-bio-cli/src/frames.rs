@@ -15,9 +15,9 @@ use crate::common::AppResult;
 use crate::common::shell_quote;
 pub(crate) use crate::common::{
     DescriptorChoice as FrameDescriptorChoice, feature_config_for_descriptor,
-    program_arguments_report, yes_no,
+    program_arguments_report, topology_thinning_choice_name, yes_no,
 };
-use crate::common::{FrameFeatureOptions, frame_feature_config};
+use crate::common::{FrameFeatureOptions, TopologyThinningChoice, frame_feature_config};
 use crate::stitch::StitchParams;
 pub(crate) use crate::topology_common::{
     topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
@@ -25,16 +25,18 @@ pub(crate) use crate::topology_common::{
 use finger_bio_core::{
     AnchorDescriptorSupport, DescriptorEvidence, DescriptorRarity, EdgeAcceptanceConfig,
     EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig,
-    GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeEndpointClass,
-    RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform,
+    GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeBoundarySide,
+    RidgeCourse, RidgeCourseKind, RidgeEndpointClass, RidgeMapTopologyDiagnosticReason,
+    RidgeMapTopologyDiagnosticStatus, RidgeNodeId, RidgeNodeKind, RidgeTopologyEndpoint,
+    RidgeTopologyEvent, RidgeTopologyKind, RidgeTopologyRole, SimilarityTransform,
     SoftTopologyEvent, SoftTopologyKind, TopologyAnchorDescriptor, TopologyAnchorKind,
     TopologyHypothesisStats, TopologyJunctionRejection, TopologyJunctionRejectionReason,
     TopologyPatchEvidence, TopologyPolarity, VerificationPolicy, apply_combined_topology_promotion,
     apply_edge_acceptance, average_hamming_distance, axial_angle_delta, best_probe_pose_support,
     connected_components, descriptor_rarity_weight, endpoint_topology_transform_support,
     feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
-    ransac_similarity, soft_topology_transform_support, topology_anchor_kind_name,
-    topology_anchor_sample_position, topology_anchor_transform_support,
+    ransac_similarity, soft_hard_bifurcation_transform_support, soft_topology_transform_support,
+    topology_anchor_kind_name, topology_anchor_sample_position, topology_anchor_transform_support,
     topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
     topology_weighted_support, verification_rarity_evidence,
 };
@@ -78,16 +80,60 @@ const TOPOLOGY_ANCHOR_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MIN_SPREAD: f64 = 8.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MIN_GEOMETRY: f64 = 40.0;
 const TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR: f64 = 0.25;
-const TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 6.0;
-const TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 1.5;
 const CONTACT_BLOB_PROMOTE_MIN_INLIERS: usize = 4;
 const CONTACT_BLOB_PROMOTE_MAX_HAMMING: f64 = 32.0;
 const CONTACT_BLOB_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
 const CONTACT_BLOB_PROMOTE_MIN_SPREAD: f64 = 8.0;
+const CONTACT_BLOB_PROMOTE_FUZZY_MIN_SPREAD: f64 = 7.5;
+const CONTACT_BLOB_PROMOTE_FUZZY_MIN_MATCHES: usize = 6;
+const CONTACT_BLOB_PROMOTE_FUZZY_MIN_WEIGHTED_SUPPORT: f64 = 4.0;
+const CONTACT_BLOB_PROMOTE_FUZZY_MAX_CENTROID_ERROR: f64 = 2.5;
 const CONTACT_BLOB_PROMOTE_MIN_GEOMETRY: f64 = 60.0;
-const CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 4.5;
-const CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 3.5;
+const CONTACT_BLOB_PROMOTE_FUZZY_MIN_GEOMETRY: f64 = 55.0;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TopologyFeatureSource {
+    Legacy,
+    RidgeMap,
+}
+
+fn topology_feature_source_name(source: TopologyFeatureSource) -> &'static str {
+    match source {
+        TopologyFeatureSource::Legacy => "legacy",
+        TopologyFeatureSource::RidgeMap => "ridgemap",
+    }
+}
+
+fn topology_events_for_frame(
+    frame: &FrameInput,
+    source: TopologyFeatureSource,
+) -> &[RidgeTopologyEvent] {
+    match source {
+        TopologyFeatureSource::Legacy => &frame.topology,
+        TopologyFeatureSource::RidgeMap => &frame.ridgemap_topology,
+    }
+}
+
+fn topology_endpoints_for_frame(
+    frame: &FrameInput,
+    source: TopologyFeatureSource,
+) -> &[RidgeTopologyEndpoint] {
+    match source {
+        TopologyFeatureSource::Legacy => &frame.topology_endpoints,
+        TopologyFeatureSource::RidgeMap => &frame.ridgemap_endpoints,
+    }
+}
+
+fn topology_soft_for_frame(
+    frame: &FrameInput,
+    source: TopologyFeatureSource,
+) -> &[SoftTopologyEvent] {
+    match source {
+        TopologyFeatureSource::Legacy => &frame.topology_soft,
+        TopologyFeatureSource::RidgeMap => &frame.ridgemap_soft_topology,
+    }
+}
 
 fn topology_polarity_name(value: TopologyPolarity) -> &'static str {
     match value {
@@ -124,6 +170,12 @@ pub struct FrameStitchArgs {
     /// inverted/bright-line topology polarity.
     #[arg(long)]
     invert_topology_polarity: bool,
+    /// Binary thinning algorithm used to reduce topology bands to skeleton courses.
+    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
+    topology_thinning: TopologyThinningChoice,
+    /// Nearest-neighbour scale factor applied before topology thinning.
+    #[arg(long, default_value_t = 1)]
+    topology_thinning_scale: usize,
     /// Legacy mode: allow enhanced frame pixels to validate descriptor matches.
     #[arg(long)]
     image_assisted: bool,
@@ -131,6 +183,12 @@ pub struct FrameStitchArgs {
     /// support to promote otherwise rejected descriptor-only edges.
     #[arg(long)]
     enable_combined_topology_promotion: bool,
+    /// Compatibility alias: RidgeMap topology is now the default.
+    #[arg(long)]
+    use_ridgemap_topology: bool,
+    /// Use the legacy topology event extractor instead of RidgeMap topology.
+    #[arg(long)]
+    use_legacy_topology: bool,
     /// Experimental: allow anchor-relative contact-blob constellations to
     /// promote near-miss descriptor geometry edges.
     #[arg(long)]
@@ -179,9 +237,35 @@ pub struct TopologyEvalArgs {
     /// inverted/bright-line topology polarity.
     #[arg(long)]
     invert_topology_polarity: bool,
+    /// Binary thinning algorithm used to reduce topology bands to skeleton courses.
+    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
+    topology_thinning: TopologyThinningChoice,
+    /// Nearest-neighbour scale factor applied before topology thinning.
+    #[arg(long, default_value_t = 1)]
+    topology_thinning_scale: usize,
+    /// Compatibility alias: RidgeMap topology is now the default.
+    #[arg(long)]
+    use_ridgemap_topology: bool,
+    /// Evaluate legacy topology instead of RidgeMap-derived topology.
+    #[arg(long)]
+    use_legacy_topology: bool,
 }
 
-fn frame_topology_evidence(frames: &[FrameInput]) -> Vec<TopologyPatchEvidence<'_>> {
+fn requested_topology_feature_source(
+    use_legacy_topology: bool,
+    _use_ridgemap_topology: bool,
+) -> TopologyFeatureSource {
+    if use_legacy_topology {
+        TopologyFeatureSource::Legacy
+    } else {
+        TopologyFeatureSource::RidgeMap
+    }
+}
+
+fn frame_topology_evidence(
+    frames: &[FrameInput],
+    source: TopologyFeatureSource,
+) -> Vec<TopologyPatchEvidence<'_>> {
     frames
         .iter()
         .enumerate()
@@ -190,17 +274,26 @@ fn frame_topology_evidence(frames: &[FrameInput]) -> Vec<TopologyPatchEvidence<'
             dimensions: frame.raw.dimensions(),
             features: &frame.features,
             topology_binary: &frame.topology_binary,
-            topology_events: &frame.topology,
-            topology_soft: &frame.topology_soft,
-            topology_endpoints: &frame.topology_endpoints,
+            topology_events: match source {
+                TopologyFeatureSource::Legacy => &frame.topology,
+                TopologyFeatureSource::RidgeMap => &frame.ridgemap_topology,
+            },
+            topology_soft: topology_soft_for_frame(frame, source),
+            topology_endpoints: match source {
+                TopologyFeatureSource::Legacy => &frame.topology_endpoints,
+                TopologyFeatureSource::RidgeMap => &frame.ridgemap_endpoints,
+            },
             topology_orientation: &frame.topology_orientation,
             topology_coherence: &frame.topology_coherence,
         })
         .collect()
 }
 
-fn frame_topology_anchor_descriptors(frames: &[FrameInput]) -> Vec<TopologyAnchorDescriptor> {
-    let evidence = frame_topology_evidence(frames);
+fn frame_topology_anchor_descriptors(
+    frames: &[FrameInput],
+    source: TopologyFeatureSource,
+) -> Vec<TopologyAnchorDescriptor> {
+    let evidence = frame_topology_evidence(frames, source);
     topology_anchor_descriptors_for(&evidence)
 }
 
@@ -231,6 +324,8 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
                 nonmax_radius: arguments.nonmax_radius,
                 ridge_foreground: arguments.ridge_foreground,
                 topology_polarity,
+                topology_thinning: arguments.topology_thinning,
+                topology_thinning_scale: arguments.topology_thinning_scale,
             },
         ),
     )?;
@@ -239,14 +334,21 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
     } else {
         StitchParams::default()
     };
+    let topology_feature_source = requested_topology_feature_source(
+        arguments.use_legacy_topology,
+        arguments.use_ridgemap_topology,
+    );
     write_frame_stitch(
         &frames,
         &output_dir,
         &params,
         arguments.image_assisted,
         arguments.enable_combined_topology_promotion,
+        topology_feature_source,
         arguments.enable_contact_blob_promotion,
         topology_polarity,
+        arguments.topology_thinning,
+        arguments.topology_thinning_scale,
         arguments.ground_truth.as_deref(),
         arguments.depth_band_visuals,
     )?;
@@ -278,8 +380,11 @@ fn write_frame_stitch(
     params: &StitchParams,
     image_assisted: bool,
     enable_combined_topology_promotion: bool,
+    topology_feature_source: TopologyFeatureSource,
     enable_contact_blob_promotion: bool,
     topology_polarity: TopologyPolarity,
+    topology_thinning: TopologyThinningChoice,
+    topology_thinning_scale: usize,
     ground_truth: Option<&Path>,
     depth_band_visuals: bool,
 ) -> AppResult<()> {
@@ -337,9 +442,9 @@ fn write_frame_stitch(
         .collect();
     let acceptance_config = params.to_acceptance_config();
     apply_edge_acceptance(frames.len(), &mut edges, acceptance_config);
-    apply_topology_anchor_corroboration(frames, &mut edges);
+    apply_topology_anchor_corroboration(frames, &mut edges, topology_feature_source);
     if enable_combined_topology_promotion {
-        let evidence = frame_topology_evidence(frames);
+        let evidence = frame_topology_evidence(frames, topology_feature_source);
         apply_combined_topology_promotion(
             &evidence,
             &mut edges,
@@ -404,24 +509,30 @@ fn write_frame_stitch(
     write_frame_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_topology_csv(output_dir, frames)?;
     write_frame_topology_endpoint_csv(output_dir, frames)?;
+    write_frame_ridgemap_topology_csv(output_dir, frames)?;
+    write_frame_ridgemap_topology_endpoint_csv(output_dir, frames)?;
     write_frame_soft_topology_csv(output_dir, frames)?;
+    write_frame_ridgemap_soft_topology_csv(output_dir, frames)?;
+    write_frame_ridgemap_topology_diagnostics_csv(output_dir, frames)?;
     write_frame_topology_junction_csv(output_dir, frames)?;
     write_frame_topology_rejection_csv(output_dir, frames)?;
     write_frame_topology_trace_junction_csv(output_dir, frames)?;
+    write_frame_ridge_map_csvs(output_dir, frames)?;
     write_frame_ridge_course_vectors_csv(output_dir, frames)?;
-    write_frame_topology_anchor_descriptor_csv(output_dir, frames)?;
-    write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges)?;
-    write_frame_topology_pairwise_csv(output_dir, frames, &edges)?;
+    write_frame_topology_anchor_descriptor_csv(output_dir, frames, topology_feature_source)?;
+    write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges, topology_feature_source)?;
+    write_frame_topology_pairwise_csv(output_dir, frames, &edges, topology_feature_source)?;
     if depth_band_visuals {
         write_frame_contact_blob_csvs(output_dir, frames, &edges)?;
     }
-    write_frame_topology_comparison_report(output_dir, frames, &edges)?;
+    write_frame_topology_comparison_report(output_dir, frames, &edges, topology_feature_source)?;
     write_frame_hypothesis_csv(
         output_dir,
         frames,
         &edges,
         measurement.matching,
         measurement,
+        topology_feature_source,
     )?;
     write_frame_topology_hypothesis_summary_csv(
         output_dir,
@@ -429,19 +540,39 @@ fn write_frame_stitch(
         &edges,
         measurement.matching,
         measurement,
+        topology_feature_source,
     )?;
     if let Some(ground_truth) = ground_truth {
-        write_frame_ground_truth_report(output_dir, frames, &edges, ground_truth)?;
+        write_frame_ground_truth_report(
+            output_dir,
+            frames,
+            &edges,
+            ground_truth,
+            topology_feature_source,
+        )?;
     }
-    write_frame_report(output_dir, frames, &poses, &edges, topology_polarity)?;
+    write_frame_report(
+        output_dir,
+        frames,
+        &poses,
+        &edges,
+        topology_polarity,
+        topology_thinning,
+        topology_thinning_scale,
+        topology_feature_source,
+    )?;
     write_frame_stitch_report(output_dir, frames, &poses, &edges)?;
     write_frame_expansion_diagnostics(output_dir, frames, &poses, &edges)?;
     let _ = (sheet_w, sheet_h);
     Ok(())
 }
 
-fn apply_topology_anchor_corroboration(frames: &[FrameInput], edges: &mut [MosaicEdge]) {
-    let anchor_descriptors = frame_topology_anchor_descriptors(frames);
+fn apply_topology_anchor_corroboration(
+    frames: &[FrameInput],
+    edges: &mut [MosaicEdge],
+    source: TopologyFeatureSource,
+) {
+    let anchor_descriptors = frame_topology_anchor_descriptors(frames, source);
     let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
     for edge in edges {
         if !topology_anchor_corroboration_candidate(edge) {
@@ -477,8 +608,6 @@ fn topology_anchor_corroboration_candidate(edge: &MosaicEdge) -> bool {
         && edge.inlier_spread >= TOPOLOGY_ANCHOR_PROMOTE_MIN_SPREAD
         && edge.geometry_score >= TOPOLOGY_ANCHOR_PROMOTE_MIN_GEOMETRY
         && edge.neighbor_consistency >= TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR
-        && edge.orientation_rms_degrees <= TOPOLOGY_ANCHOR_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
-        && edge.pair_distance_rms <= TOPOLOGY_ANCHOR_PROMOTE_MAX_PAIR_DISTANCE_RMS
 }
 
 fn topology_anchor_support_promotes(
@@ -510,7 +639,7 @@ fn apply_contact_blob_corroboration(frames: &[FrameInput], edges: &mut [MosaicEd
             continue;
         }
         let support = contact_blob_support_summary(frames, edge.a, edge.b, edge.transform_ab);
-        if contact_blob_support_promotable(&support) {
+        if contact_blob_support_promotes_edge(edge, &support) {
             edge.accepted = true;
             edge.provisional = true;
             edge.promotion_support = support.matches;
@@ -524,10 +653,24 @@ fn contact_blob_corroboration_candidate(edge: &MosaicEdge) -> bool {
         && edge.inliers >= CONTACT_BLOB_PROMOTE_MIN_INLIERS
         && edge.average_hamming <= CONTACT_BLOB_PROMOTE_MAX_HAMMING
         && edge.residual_rms <= CONTACT_BLOB_PROMOTE_MAX_RESIDUAL
-        && edge.inlier_spread >= CONTACT_BLOB_PROMOTE_MIN_SPREAD
-        && edge.geometry_score >= CONTACT_BLOB_PROMOTE_MIN_GEOMETRY
-        && edge.orientation_rms_degrees <= CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
-        && edge.pair_distance_rms <= CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS
+        && edge.inlier_spread >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_SPREAD
+        && edge.geometry_score >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_GEOMETRY
+}
+
+fn contact_blob_support_promotes_edge(
+    edge: &MosaicEdge,
+    support: &ContactBlobSupportSummary,
+) -> bool {
+    if !contact_blob_support_promotable(support) {
+        return false;
+    }
+    (edge.inlier_spread >= CONTACT_BLOB_PROMOTE_MIN_SPREAD
+        && edge.geometry_score >= CONTACT_BLOB_PROMOTE_MIN_GEOMETRY)
+        || (edge.inlier_spread >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_SPREAD
+            && edge.geometry_score >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_GEOMETRY
+            && support.matches >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_MATCHES
+            && support.weighted_support >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_WEIGHTED_SUPPORT
+            && support.mean_centroid_error <= CONTACT_BLOB_PROMOTE_FUZZY_MAX_CENTROID_ERROR)
 }
 
 fn topology_junction_rejection_reason_name(
@@ -564,6 +707,7 @@ fn topology_kind_name(kind: RidgeTopologyKind) -> &'static str {
     match kind {
         RidgeTopologyKind::Ending => "ending",
         RidgeTopologyKind::Bifurcation => "bifurcation",
+        RidgeTopologyKind::Spur => "spur",
         RidgeTopologyKind::Gap => "gap",
     }
 }

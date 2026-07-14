@@ -155,7 +155,7 @@ pub(in crate::mosaic) fn write_report(
     let components = connected_components(result.patches.len(), &result.edges);
     let estimated = result.poses.iter().flatten().count();
     let mut report = format!(
-        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\ncombined_topology_promotion: {}\ncontact_blob_promotion: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- topology-promotions.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
+        "FT9201 mosaic simulation\n========================\n\npatch_size: {}x{}\npatches: {}\nestimated_patches: {}\npairwise_edges: {}\nbase_edges: {}\ncorroboration_candidates: {}\naccepted_edges: {}\ntopology_anchor_confirmed_edges: {}\ncombined_topology_promotion: {}\ncontact_blob_promotion: {}\ntopology_feature_source: {}\ntopology_thinning: {}\ntopology_thinning_scale: {}\nprovisional_edges: {}\ncycle_confirmed_edges: {}\nexpanded_edges: {}\ncomponents: {}\nnontrivial_components: {}\nlargest_component: {}\ncomponent_sizes: {}\nsample_mode: {:?}\nmax_features: {}\njobs: {}\nruntime_s: {:.2}\n\noutputs:\n- patch-corpus.csv\n- patches.csv\n- pairwise-matches.csv\n- topology-promotions.csv\n- patches/*.{{raw,pgm}}\n- preprocessed/*-foreground.pgm\n- preprocessed/*-normalized.pgm\n- preprocessed/*-gabor.pgm\n- mosaic-ground-truth.pgm\n- mosaic-estimated.pgm\n",
         options.patch_width,
         options.patch_height,
         result.patches.len(),
@@ -179,6 +179,13 @@ pub(in crate::mosaic) fn write_report(
             .count(),
         yes_no(options.enable_combined_topology_promotion),
         yes_no(options.enable_contact_blob_promotion),
+        if options.use_legacy_topology {
+            "legacy"
+        } else {
+            "ridgemap"
+        },
+        topology_thinning_choice_name(options.topology_thinning),
+        options.topology_thinning_scale,
         result.edges.iter().filter(|edge| edge.provisional).count(),
         result
             .edges

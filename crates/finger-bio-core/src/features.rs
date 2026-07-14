@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 mod descriptors;
 mod keypoints;
 mod ridge_evidence;
+mod ridge_map;
 #[cfg(test)]
 mod ridge_tracing;
 mod skeleton;
@@ -34,6 +35,7 @@ pub use types::{
     ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
     RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
     TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPolarity,
+    TopologyThinningAlgorithm,
 };
 
 use crate::GrayImage;
@@ -108,6 +110,8 @@ pub fn extract_features(
         eligibility_confidence.values(),
         topology_orientation.orientations(),
         topology_orientation.coherence(),
+        config.topology_thinning,
+        config.topology_thinning_scale,
     );
     let gabor_masked = apply_confidence(&gabor, &confidence);
     let response = sobel_magnitude(&gabor);
@@ -157,8 +161,13 @@ pub fn extract_features(
         foreground_coverage,
         response,
         topology_binary: topology.binary,
+        topology_binary_cleaned: topology.binary_cleaned,
         topology_uncertainty: topology.uncertainty,
+        topology_raw_skeleton: topology.raw_skeleton,
+        topology_raw_skeleton_high_res: topology.raw_skeleton_high_res,
         topology_skeleton: topology.skeleton,
+        topology_effective_adjacency_edges: topology.effective_adjacency_edges,
+        topology_ridge_map: topology.ridge_map,
         topology_junction_candidates: topology.junction_candidates,
         topology_junction_rejections: topology.junction_rejections,
         topology_trace_mask: topology.trace_mask,
@@ -195,6 +204,11 @@ fn validate_config(image: &GrayImage, config: FeatureConfig) -> Result<(), Featu
     if config.nonmax_radius == 0 {
         return Err(FeatureError::InvalidConfig(
             "nonmax_radius must be positive",
+        ));
+    }
+    if config.topology_thinning_scale == 0 || config.topology_thinning_scale > 8 {
+        return Err(FeatureError::InvalidConfig(
+            "topology_thinning_scale must be between 1 and 8",
         ));
     }
     let foreground = config.foreground;

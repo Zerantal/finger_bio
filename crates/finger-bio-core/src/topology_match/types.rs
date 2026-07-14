@@ -23,6 +23,7 @@ pub struct TopologyPromotionConfig {
     pub anchor_descriptor_spacing: f64,
     pub anchor_descriptor_radius: f64,
     pub anchor_combined_support_weight: f64,
+    pub soft_hard_combined_support_weight: f64,
     pub min_combined_support: f64,
     pub min_anchor_support: f64,
     pub min_hard_support: usize,
@@ -45,6 +46,7 @@ impl Default for TopologyPromotionConfig {
             anchor_descriptor_spacing: 8.0,
             anchor_descriptor_radius: 96.0,
             anchor_combined_support_weight: 3.0,
+            soft_hard_combined_support_weight: 2.0,
             min_combined_support: 4.0,
             min_anchor_support: 0.15,
             min_hard_support: 2,
@@ -164,6 +166,27 @@ pub struct SoftTopologyMatch {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct SoftHardTopologySupport {
+    pub bifurcation_support: usize,
+    pub geometry_support: usize,
+    pub weighted_support: f64,
+    pub mean_position_error: f64,
+    pub mean_direction_error_degrees: f64,
+    pub matches: Vec<SoftHardTopologyMatch>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SoftHardTopologyMatch {
+    pub soft_first: bool,
+    pub soft_index: usize,
+    pub hard_index: usize,
+    pub position_error: f64,
+    pub direction_error_degrees: f64,
+    pub score: f64,
+    pub geometry_consistent: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct TopologyHypothesisStats {
     pub topology_support: usize,
     pub topology_weighted_support: usize,
@@ -182,6 +205,10 @@ pub struct TopologyHypothesisStats {
     pub mean_anchor_descriptor_position_error: f64,
     pub mean_anchor_descriptor_direction_error_degrees: f64,
     pub mean_anchor_descriptor_distance_degrees: f64,
+    pub soft_hard_bifurcation_support: usize,
+    pub soft_hard_weighted_support: f64,
+    pub mean_soft_hard_position_error: f64,
+    pub mean_soft_hard_direction_error_degrees: f64,
 }
 
 #[derive(Clone, Debug)]

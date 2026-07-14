@@ -12,7 +12,6 @@ const CONTACT_BLOB_PROMOTE_MAX_HAMMING: f64 = 32.0;
 const CONTACT_BLOB_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
 const CONTACT_BLOB_PROMOTE_MIN_SPREAD: f64 = 8.0;
 const CONTACT_BLOB_PROMOTE_MIN_GEOMETRY: f64 = 60.0;
-const CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 4.5;
 const CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS: f64 = 3.5;
 const CONTACT_BLOB_REFINE_MIN_RIDGE_RMS_DEGREES: f64 = 5.0;
 const CONTACT_BLOB_REFINE_MIN_RIDGE_RMS_IMPROVEMENT_DEGREES: f64 = 0.5;
@@ -20,8 +19,8 @@ const CONTACT_BLOB_REFINE_MIN_MATCHES: usize = 3;
 const CONTACT_BLOB_REFINE_MIN_WEIGHTED_SUPPORT: f64 = 1.20;
 
 const CONTACT_MASKS: [ContactMaskSpec; 2] = [
-    ContactMaskSpec::new("contact-peak-98th", ContactMaskKind::Peak, 0.98),
-    ContactMaskSpec::new("contact-low-98th", ContactMaskKind::Low, 0.98),
+    ContactMaskSpec::new("contact-peak-95th", ContactMaskKind::Peak, 0.95),
+    ContactMaskSpec::new("contact-low-95th", ContactMaskKind::Low, 0.95),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -172,7 +171,6 @@ fn contact_blob_corroboration_candidate(edge: &MosaicEdge) -> bool {
         && edge.residual_rms <= CONTACT_BLOB_PROMOTE_MAX_RESIDUAL
         && edge.inlier_spread >= CONTACT_BLOB_PROMOTE_MIN_SPREAD
         && edge.geometry_score >= CONTACT_BLOB_PROMOTE_MIN_GEOMETRY
-        && edge.orientation_rms_degrees <= CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
         && edge.pair_distance_rms <= CONTACT_BLOB_PROMOTE_MAX_PAIR_DISTANCE_RMS
 }
 

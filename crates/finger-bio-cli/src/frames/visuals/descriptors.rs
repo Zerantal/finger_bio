@@ -1,5 +1,7 @@
 use super::drawing::paste_rgb_tile;
-use super::{Feature, GalleryTile, gallery_tile_from_rgb};
+use super::{
+    DESCRIPTOR_ONE, DESCRIPTOR_UNUSED, DESCRIPTOR_ZERO, Feature, GalleryTile, gallery_tile_from_rgb,
+};
 
 pub(super) fn descriptor_gallery_tiles(features: &[Feature]) -> Vec<GalleryTile> {
     if features.is_empty() {
@@ -79,11 +81,11 @@ fn descriptor_bits_rgb(feature: &Feature, side: usize) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(side * side * 3);
     for index in 0..side * side {
         let color = if index >= feature.descriptor.bit_len() {
-            [128, 128, 128]
+            DESCRIPTOR_UNUSED
         } else if feature.descriptor.bytes()[index / 8] & (1 << (7 - index % 8)) != 0 {
-            [245, 158, 11]
+            DESCRIPTOR_ONE
         } else {
-            [37, 99, 235]
+            DESCRIPTOR_ZERO
         };
         pixels.extend(color);
     }

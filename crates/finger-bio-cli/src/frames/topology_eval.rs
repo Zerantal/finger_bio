@@ -70,15 +70,24 @@ pub fn run_topology_eval_command(arguments: &TopologyEvalArgs) -> AppResult<()> 
                 nonmax_radius: arguments.nonmax_radius,
                 ridge_foreground: arguments.ridge_foreground,
                 topology_polarity,
+                topology_thinning: arguments.topology_thinning,
+                topology_thinning_scale: arguments.topology_thinning_scale,
             },
         ),
     )?;
-    let results = evaluate_topology_expectations(&frames, &expectations);
+    let topology_feature_source = requested_topology_feature_source(
+        arguments.use_legacy_topology,
+        arguments.use_ridgemap_topology,
+    );
+    let results = evaluate_topology_expectations(&frames, &expectations, topology_feature_source);
     write_topology_eval_outputs(
         &arguments.output_dir,
         &arguments.expectations,
         &frame_paths,
         topology_polarity,
+        arguments.topology_thinning,
+        arguments.topology_thinning_scale,
+        topology_feature_source,
         &results,
     )?;
     let failures = results.iter().filter(|result| !result.passed).count();
@@ -212,8 +221,11 @@ fn parse_topology_kind(value: &str) -> Result<RidgeTopologyKind, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "ending" | "endpoint" => Ok(RidgeTopologyKind::Ending),
         "bifurcation" | "junction" | "branch" => Ok(RidgeTopologyKind::Bifurcation),
+        "spur" => Ok(RidgeTopologyKind::Spur),
         "gap" => Ok(RidgeTopologyKind::Gap),
-        other => Err(format!("{other:?}; expected ending, bifurcation, or gap")),
+        other => Err(format!(
+            "{other:?}; expected ending, bifurcation, spur, or gap"
+        )),
     }
 }
 
@@ -253,17 +265,21 @@ fn topology_expected_status_name(value: TopologyExpectedStatus) -> &'static str 
 fn evaluate_topology_expectations(
     frames: &[FrameInput],
     expectations: &[TopologyExpectation],
+    topology_feature_source: TopologyFeatureSource,
 ) -> Vec<TopologyEvalResult> {
     expectations
         .iter()
         .cloned()
-        .map(|expectation| evaluate_topology_expectation(frames, expectation))
+        .map(|expectation| {
+            evaluate_topology_expectation(frames, expectation, topology_feature_source)
+        })
         .collect()
 }
 
 fn evaluate_topology_expectation(
     frames: &[FrameInput],
     expectation: TopologyExpectation,
+    topology_feature_source: TopologyFeatureSource,
 ) -> TopologyEvalResult {
     let Some(frame_index) = frames
         .iter()
@@ -286,15 +302,13 @@ fn evaluate_topology_expectation(
         };
     };
     let frame = &frames[frame_index];
-    let hard_distances = frame
-        .topology
+    let hard_distances = topology_events_for_frame(frame, topology_feature_source)
         .iter()
         .filter(|event| event.kind == expectation.kind)
         .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
         .collect::<Vec<_>>();
     let endpoint_distances = if expectation.kind == RidgeTopologyKind::Ending {
-        frame
-            .topology_endpoints
+        topology_endpoints_for_frame(frame, topology_feature_source)
             .iter()
             .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
             .collect::<Vec<_>>()
@@ -310,8 +324,7 @@ fn evaluate_topology_expectation(
     } else {
         Vec::new()
     };
-    let soft_distances = frame
-        .topology_soft
+    let soft_distances = topology_soft_for_frame(frame, topology_feature_source)
         .iter()
         .filter(|event| soft_event_matches_hard_kind(event.kind, expectation.kind))
         .map(|event| point_distance(event.x, event.y, expectation.x, expectation.y))
@@ -468,6 +481,7 @@ fn soft_event_matches_hard_kind(soft: SoftTopologyKind, hard: RidgeTopologyKind)
         (soft, hard),
         (SoftTopologyKind::Continuation, RidgeTopologyKind::Gap)
             | (SoftTopologyKind::Junction, RidgeTopologyKind::Bifurcation)
+            | (SoftTopologyKind::Junction, RidgeTopologyKind::Spur)
     )
 }
 
@@ -491,6 +505,9 @@ fn write_topology_eval_outputs(
     expectations_path: &Path,
     frame_paths: &[PathBuf],
     topology_polarity: TopologyPolarity,
+    topology_thinning: TopologyThinningChoice,
+    topology_thinning_scale: usize,
+    topology_feature_source: TopologyFeatureSource,
     results: &[TopologyEvalResult],
 ) -> AppResult<()> {
     write_topology_eval_csv(output_dir, results)?;
@@ -499,6 +516,9 @@ fn write_topology_eval_outputs(
         expectations_path,
         frame_paths,
         topology_polarity,
+        topology_thinning,
+        topology_thinning_scale,
+        topology_feature_source,
         results,
     )?;
     Ok(())
@@ -560,13 +580,19 @@ fn write_topology_eval_report(
     expectations_path: &Path,
     frame_paths: &[PathBuf],
     topology_polarity: TopologyPolarity,
+    topology_thinning: TopologyThinningChoice,
+    topology_thinning_scale: usize,
+    topology_feature_source: TopologyFeatureSource,
     results: &[TopologyEvalResult],
 ) -> AppResult<()> {
     let failures = results.iter().filter(|result| !result.passed).count();
     let mut report = format!(
-        "Topology regression report\n==========================\n\nexpectations: {}\ntopology_polarity: {}\nframes: {}\nexpectations_evaluated: {}\npassed: {}\nfailed: {}\n\noutputs:\n- topology-eval.csv\n- topology-eval-report.txt\n",
+        "Topology regression report\n==========================\n\nexpectations: {}\ntopology_polarity: {}\ntopology_thinning: {}\ntopology_thinning_scale: {}\ntopology_feature_source: {}\nframes: {}\nexpectations_evaluated: {}\npassed: {}\nfailed: {}\n\noutputs:\n- topology-eval.csv\n- topology-eval-report.txt\n",
         expectations_path.display(),
         topology_polarity_name(topology_polarity),
+        topology_thinning_choice_name(topology_thinning),
+        topology_thinning_scale,
+        topology_feature_source_name(topology_feature_source),
         frame_paths.len(),
         results.len(),
         results.len().saturating_sub(failures),

@@ -2,8 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finger_bio_core::{
-    FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig, GrayImage, RidgeTopologyEndpoint,
-    RidgeTopologyEvent, SoftTopologyEvent, TopologyJunctionRejection, extract_features,
+    FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig, GrayImage, RidgeMap,
+    RidgeMapTopologyDiagnostic, RidgeTopologyEndpoint, RidgeTopologyEvent, SoftTopologyEvent,
+    TopologyJunctionRejection, extract_features, ridgemap_derived_endpoints,
+    ridgemap_derived_soft_topology, ridgemap_derived_topology, ridgemap_topology_diagnostics,
 };
 
 use super::visuals::{
@@ -22,13 +24,22 @@ pub(super) struct FrameInput {
     pub(super) foreground: GrayImage,
     pub(super) features: Vec<Feature>,
     pub(super) topology_binary: GrayImage,
+    pub(super) topology_binary_cleaned: GrayImage,
     pub(super) topology_uncertainty: GrayImage,
+    pub(super) topology_raw_skeleton: GrayImage,
+    pub(super) topology_raw_skeleton_high_res: GrayImage,
     pub(super) topology_skeleton: GrayImage,
+    pub(super) topology_effective_adjacency_edges: Vec<(usize, usize)>,
+    pub(super) topology_ridge_map: RidgeMap,
     pub(super) topology_junction_candidates: Vec<RidgeTopologyEvent>,
     pub(super) topology_junction_rejections: Vec<TopologyJunctionRejection>,
     pub(super) topology_trace_mask: GrayImage,
     pub(super) topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
     pub(super) topology_endpoints: Vec<RidgeTopologyEndpoint>,
+    pub(super) ridgemap_topology: Vec<RidgeTopologyEvent>,
+    pub(super) ridgemap_endpoints: Vec<RidgeTopologyEndpoint>,
+    pub(super) ridgemap_topology_diagnostics: Vec<RidgeMapTopologyDiagnostic>,
+    pub(super) ridgemap_soft_topology: Vec<SoftTopologyEvent>,
     pub(super) topology_soft: Vec<SoftTopologyEvent>,
     pub(super) topology: Vec<RidgeTopologyEvent>,
     pub(super) topology_orientation: Vec<f64>,
@@ -99,6 +110,14 @@ pub(super) fn load_frames(
         .map(|path| {
             let raw = GrayImage::load(path, FT9201_IMAGE_DIMENSIONS)?;
             let extraction = extract_features(&raw, feature_config)?;
+            let ridgemap_topology =
+                ridgemap_derived_topology(&extraction.topology_ridge_map, raw.dimensions());
+            let ridgemap_endpoints =
+                ridgemap_derived_endpoints(&extraction.topology_ridge_map, raw.dimensions());
+            let ridgemap_topology_diagnostics =
+                ridgemap_topology_diagnostics(&extraction.topology_ridge_map, raw.dimensions());
+            let ridgemap_soft_topology =
+                ridgemap_derived_soft_topology(&extraction.topology_ridge_map, &ridgemap_endpoints);
             Ok(FrameInput {
                 path: path.clone(),
                 raw,
@@ -108,13 +127,22 @@ pub(super) fn load_frames(
                 foreground: extraction.foreground,
                 features: extraction.features,
                 topology_binary: extraction.topology_binary,
+                topology_binary_cleaned: extraction.topology_binary_cleaned,
                 topology_uncertainty: extraction.topology_uncertainty,
+                topology_raw_skeleton: extraction.topology_raw_skeleton,
+                topology_raw_skeleton_high_res: extraction.topology_raw_skeleton_high_res,
                 topology_skeleton: extraction.topology_skeleton,
+                topology_effective_adjacency_edges: extraction.topology_effective_adjacency_edges,
+                topology_ridge_map: extraction.topology_ridge_map,
                 topology_junction_candidates: extraction.topology_junction_candidates,
                 topology_junction_rejections: extraction.topology_junction_rejections,
                 topology_trace_mask: extraction.topology_trace_mask,
                 topology_trace_junction_candidates: extraction.topology_trace_junction_candidates,
                 topology_endpoints: extraction.topology_endpoints,
+                ridgemap_topology,
+                ridgemap_endpoints,
+                ridgemap_topology_diagnostics,
+                ridgemap_soft_topology,
                 topology_soft: extraction.topology_soft,
                 topology: extraction.topology,
                 topology_orientation: extraction.topology_orientation,

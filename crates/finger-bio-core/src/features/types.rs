@@ -1,8 +1,8 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::GrayImage;
 use crate::preprocess::PreprocessError;
+use crate::{GrayImage, RidgeMap};
 
 /// The local binary descriptor construction strategy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,6 +30,8 @@ pub struct FeatureConfig {
     pub nonmax_radius: usize,
     pub descriptor_mode: DescriptorMode,
     pub topology_polarity: TopologyPolarity,
+    pub topology_thinning: TopologyThinningAlgorithm,
+    pub topology_thinning_scale: usize,
     pub foreground: ForegroundConfig,
 }
 
@@ -43,6 +45,8 @@ impl Default for FeatureConfig {
             nonmax_radius: 4,
             descriptor_mode: DescriptorMode::Random,
             topology_polarity: TopologyPolarity::BrightLines,
+            topology_thinning: TopologyThinningAlgorithm::ZhangSuen,
+            topology_thinning_scale: 1,
             foreground: ForegroundConfig::default(),
         }
     }
@@ -58,6 +62,17 @@ pub enum TopologyPolarity {
     /// thresholding/skeletonization. Appearance descriptors are not inverted.
     #[default]
     BrightLines,
+}
+
+/// Binary thinning algorithm used to reduce hard ridge bands to graph courses.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TopologyThinningAlgorithm {
+    /// Zhang-Suen thinning. This is the historical/default behavior.
+    #[default]
+    ZhangSuen,
+    /// Guo-Hall thinning. Exposed for diagnostics and comparison against
+    /// Zhang-Suen on difficult near-boundary and junction cases.
+    GuoHall,
 }
 
 /// Soft foreground segmentation and descriptor support controls.
@@ -210,6 +225,10 @@ pub struct Feature {
 pub enum RidgeTopologyKind {
     Ending,
     Bifurcation,
+    /// Degree-3 junction where at least one arm is too short to trust as hard
+    /// bifurcation evidence. Retained as provisional topology that may be
+    /// promoted later if corroborated by another frame or supporting signal.
+    Spur,
     Gap,
 }
 
@@ -292,8 +311,13 @@ pub struct SoftTopologyEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopologyExtraction {
     pub binary: GrayImage,
+    pub binary_cleaned: GrayImage,
     pub uncertainty: GrayImage,
+    pub raw_skeleton: GrayImage,
+    pub raw_skeleton_high_res: GrayImage,
     pub skeleton: GrayImage,
+    pub effective_adjacency_edges: Vec<(usize, usize)>,
+    pub ridge_map: RidgeMap,
     pub junction_candidates: Vec<RidgeTopologyEvent>,
     pub junction_rejections: Vec<TopologyJunctionRejection>,
     pub trace_mask: GrayImage,
@@ -314,8 +338,13 @@ pub struct FeatureExtraction {
     pub foreground_coverage: f64,
     pub response: Vec<f64>,
     pub topology_binary: GrayImage,
+    pub topology_binary_cleaned: GrayImage,
     pub topology_uncertainty: GrayImage,
+    pub topology_raw_skeleton: GrayImage,
+    pub topology_raw_skeleton_high_res: GrayImage,
     pub topology_skeleton: GrayImage,
+    pub topology_effective_adjacency_edges: Vec<(usize, usize)>,
+    pub topology_ridge_map: RidgeMap,
     pub topology_junction_candidates: Vec<RidgeTopologyEvent>,
     pub topology_junction_rejections: Vec<TopologyJunctionRejection>,
     pub topology_trace_mask: GrayImage,

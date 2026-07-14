@@ -41,7 +41,7 @@ pub fn topology_anchor_descriptors(
             let kind = match event.kind {
                 RidgeTopologyKind::Ending => TopologyAnchorKind::Ending,
                 RidgeTopologyKind::Bifurcation => TopologyAnchorKind::Bifurcation,
-                RidgeTopologyKind::Gap => continue,
+                RidgeTopologyKind::Spur | RidgeTopologyKind::Gap => continue,
             };
             descriptors.push(build_topology_anchor_descriptor(
                 *patch,

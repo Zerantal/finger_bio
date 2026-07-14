@@ -39,6 +39,7 @@ pub fn topology_transform_support(
         match event.kind {
             RidgeTopologyKind::Ending => support.ending += 1,
             RidgeTopologyKind::Bifurcation => support.bifurcation += 1,
+            RidgeTopologyKind::Spur => {}
             RidgeTopologyKind::Gap => support.gap += 1,
         }
     }
@@ -84,8 +85,10 @@ pub fn topology_weighted_support(
 pub fn topology_combined_weighted_support(
     topology_weighted_support: usize,
     anchor_descriptor_weighted_support: f64,
+    soft_hard_weighted_support: f64,
     config: TopologyPromotionConfig,
 ) -> f64 {
     topology_weighted_support as f64
         + anchor_descriptor_weighted_support * config.anchor_combined_support_weight
+        + soft_hard_weighted_support * config.soft_hard_combined_support_weight
 }

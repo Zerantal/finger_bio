@@ -1,8 +1,13 @@
 use std::f64::consts::PI;
 
-use crate::{SimilarityTransform, SoftTopologyEvent, SoftTopologyKind};
+use crate::{
+    RidgeTopologyEvent, RidgeTopologyKind, SimilarityTransform, SoftTopologyEvent, SoftTopologyKind,
+};
 
-use super::{SoftTopologyMatch, SoftTopologySupport, circular_direction_error};
+use super::{
+    SoftHardTopologyMatch, SoftHardTopologySupport, SoftTopologyMatch, SoftTopologySupport,
+    circular_direction_error,
+};
 
 #[must_use]
 pub fn soft_topology_transform_support(
@@ -104,6 +109,125 @@ pub fn soft_topology_transform_support(
         }
     }
     support
+}
+
+#[must_use]
+pub fn soft_hard_bifurcation_transform_support(
+    first_soft: &[SoftTopologyEvent],
+    first_hard: &[RidgeTopologyEvent],
+    second_soft: &[SoftTopologyEvent],
+    second_hard: &[RidgeTopologyEvent],
+    transform: SimilarityTransform,
+    max_position_error: f64,
+) -> SoftHardTopologySupport {
+    let mut candidates = Vec::new();
+    candidates.extend(soft_to_hard_bifurcation_candidates(
+        first_soft,
+        second_hard,
+        transform,
+        true,
+        max_position_error,
+    ));
+    candidates.extend(soft_to_hard_bifurcation_candidates(
+        second_soft,
+        first_hard,
+        transform.inverse(),
+        false,
+        max_position_error,
+    ));
+    candidates.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.position_error.total_cmp(&right.position_error))
+    });
+
+    let mut used_first_soft = vec![false; first_soft.len()];
+    let mut used_second_soft = vec![false; second_soft.len()];
+    let mut used_first_hard = vec![false; first_hard.len()];
+    let mut used_second_hard = vec![false; second_hard.len()];
+    let mut retained = Vec::new();
+    for candidate in candidates {
+        let already_used = if candidate.soft_first {
+            used_first_soft[candidate.soft_index] || used_second_hard[candidate.hard_index]
+        } else {
+            used_second_soft[candidate.soft_index] || used_first_hard[candidate.hard_index]
+        };
+        if already_used {
+            continue;
+        }
+        if candidate.soft_first {
+            used_first_soft[candidate.soft_index] = true;
+            used_second_hard[candidate.hard_index] = true;
+        } else {
+            used_second_soft[candidate.soft_index] = true;
+            used_first_hard[candidate.hard_index] = true;
+        }
+        retained.push(candidate);
+    }
+
+    SoftHardTopologySupport {
+        bifurcation_support: retained.len(),
+        geometry_support: retained
+            .iter()
+            .filter(|candidate| candidate.geometry_consistent)
+            .count(),
+        weighted_support: retained.iter().map(|candidate| candidate.score).sum(),
+        mean_position_error: retained
+            .iter()
+            .map(|candidate| candidate.position_error)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        mean_direction_error_degrees: retained
+            .iter()
+            .map(|candidate| candidate.direction_error_degrees)
+            .sum::<f64>()
+            / retained.len().max(1) as f64,
+        matches: retained,
+    }
+}
+
+fn soft_to_hard_bifurcation_candidates(
+    soft_events: &[SoftTopologyEvent],
+    hard_events: &[RidgeTopologyEvent],
+    transform: SimilarityTransform,
+    soft_first: bool,
+    max_position_error: f64,
+) -> Vec<SoftHardTopologyMatch> {
+    let mut candidates = Vec::new();
+    for (soft_index, soft) in soft_events.iter().enumerate() {
+        if soft.kind != SoftTopologyKind::Junction || soft.directions.len() != 3 {
+            continue;
+        }
+        let (predicted_x, predicted_y) = transform.transform_point(soft.x, soft.y);
+        for (hard_index, hard) in hard_events.iter().enumerate() {
+            if hard.kind != RidgeTopologyKind::Bifurcation || hard.directions.len() != 3 {
+                continue;
+            }
+            let position_error = (predicted_x - hard.x).hypot(predicted_y - hard.y);
+            if position_error > max_position_error {
+                continue;
+            }
+            let direction_error =
+                soft_direction_set_error(&soft.directions, &hard.directions, transform.angle);
+            let geometry_limit = 50.0_f64.to_radians();
+            let confidence = (soft.confidence.max(0.0) * hard.confidence.max(0.0)).sqrt();
+            let uncertainty = soft.uncertainty_fraction.max(0.0).sqrt();
+            let position_score = (1.0 - position_error / max_position_error).max(0.0);
+            let direction_score = (1.0 - direction_error / 70.0_f64.to_radians()).max(0.0);
+            let score = confidence * uncertainty * position_score * (0.20 + 0.80 * direction_score);
+            candidates.push(SoftHardTopologyMatch {
+                soft_first,
+                soft_index,
+                hard_index,
+                position_error,
+                direction_error_degrees: direction_error.to_degrees(),
+                score,
+                geometry_consistent: direction_error <= geometry_limit,
+            });
+        }
+    }
+    candidates
 }
 
 fn soft_topology_anchor(event: &SoftTopologyEvent) -> (f64, f64) {

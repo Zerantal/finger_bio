@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use clap::{Args, ValueEnum};
 use finger_bio_core::{
     Feature, GrayImage, MosaicEdge, RidgeTopologyEndpoint, RidgeTopologyEvent, SimilarityTransform,
+    SoftTopologyEvent,
 };
 
-pub(super) use crate::common::{DescriptorChoice, descriptor_choice_name};
+pub(super) use crate::common::{
+    DescriptorChoice, TopologyThinningChoice, descriptor_choice_name, topology_thinning_choice_name,
+};
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub(super) enum SampleMode {
@@ -87,6 +90,16 @@ pub struct MosaicOptions {
     /// promote near-miss descriptor geometry edges.
     #[arg(long)]
     pub(super) enable_contact_blob_promotion: bool,
+    /// Compatibility alias: RidgeMap topology is now the default.
+    #[arg(long)]
+    pub(super) use_ridgemap_topology: bool,
+    /// Use the legacy hard topology extractor instead of RidgeMap topology.
+    #[arg(long)]
+    pub(super) use_legacy_topology: bool,
+    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
+    pub(super) topology_thinning: TopologyThinningChoice,
+    #[arg(long, default_value_t = 1)]
+    pub(super) topology_thinning_scale: usize,
     /// Deterministically permute sampled patches before stitching.
     #[arg(long)]
     pub(super) patch_order_seed: Option<u64>,
@@ -386,6 +399,10 @@ pub(super) struct MosaicPatch {
     pub(super) topology_binary: GrayImage,
     pub(super) topology_endpoints: Vec<RidgeTopologyEndpoint>,
     pub(super) topology: Vec<RidgeTopologyEvent>,
+    pub(super) ridgemap_topology_endpoints: Vec<RidgeTopologyEndpoint>,
+    pub(super) ridgemap_topology: Vec<RidgeTopologyEvent>,
+    pub(super) topology_soft: Vec<SoftTopologyEvent>,
+    pub(super) ridgemap_topology_soft: Vec<SoftTopologyEvent>,
     pub(super) topology_orientation: Vec<f64>,
     pub(super) topology_coherence: Vec<f64>,
     pub(super) features: Vec<Feature>,

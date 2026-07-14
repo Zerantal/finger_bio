@@ -11,6 +11,7 @@ mod drawing;
 mod flow;
 mod gallery;
 mod markdown;
+mod palette;
 
 use annotations::*;
 use depth_bands::contact_extreme_gallery_tiles;
@@ -22,6 +23,7 @@ pub(super) use gallery::{
     gallery_tile_with_annotations, render_gallery_tile, write_frame_gallery_assets,
 };
 pub(super) use markdown::{write_descriptor_flow_markdown, write_descriptor_index_markdown};
+use palette::*;
 
 pub(super) fn write_frame_feature_visualizations(
     frame: &FrameInput,
@@ -40,20 +42,22 @@ pub(super) fn write_frame_feature_visualizations(
             "Descriptor keypoints",
             &frame.raw,
             feature_annotations(&frame.features),
-            vec![LegendEntry::new([255, 196, 64], "keypoint")],
+            vec![LegendEntry::new(KEYPOINT, "keypoint")],
         ),
         gallery_tile_with_annotations(
             "Hard topology events",
             &frame.raw,
             topology_annotations(&frame.topology),
             vec![
-                LegendEntry::new([34, 211, 238], "ending + direction"),
-                LegendEntry::new([244, 63, 94], "bifurcation arms"),
-                LegendEntry::new([74, 222, 128], "gap"),
+                LegendEntry::new(ENDING, "ending + direction"),
+                LegendEntry::new(BIFURCATION, "bifurcation arms"),
+                LegendEntry::new(GAP, "gap"),
             ],
         ),
         gallery_tile_from_gray("Topology binary", &frame.topology_binary),
+        gallery_tile_from_gray("Topology binary cleaned", &frame.topology_binary_cleaned),
         gallery_tile_from_gray("Topology uncertainty", &frame.topology_uncertainty),
+        gallery_tile_from_gray("Raw topology skeleton", &frame.topology_raw_skeleton),
         gallery_tile_from_rgb(
             "Topology evidence",
             frame.topology_binary.width(),
@@ -71,7 +75,7 @@ pub(super) fn write_frame_feature_visualizations(
                 &frame.topology_orientation,
                 &frame.topology_coherence,
             ),
-            vec![LegendEntry::new([34, 211, 238], "local ridge/valley axis")],
+            vec![LegendEntry::new(ENDING, "local ridge/valley axis")],
         ),
         gallery_tile_from_rgb_with_annotations(
             "Topology anchor descriptors",
@@ -80,34 +84,61 @@ pub(super) fn write_frame_feature_visualizations(
             gray_to_rgb(frame.topology_gabor.pixels()),
             topology_anchor_descriptor_annotations(frame),
             vec![
-                LegendEntry::new([244, 63, 94], "bifurcation anchor + arms"),
-                LegendEntry::new([34, 211, 238], "ending anchor + direction"),
-                LegendEntry::new([74, 222, 128], "hard-ridge descriptor sample axis"),
+                LegendEntry::new(BIFURCATION, "bifurcation anchor + arms"),
+                LegendEntry::new(ENDING, "ending anchor + direction"),
+                LegendEntry::new(GAP, "hard-ridge descriptor sample axis"),
+            ],
+        ),
+        gallery_tile_from_rgb_with_annotations(
+            "Effective adjacency graph",
+            frame.raw.width(),
+            frame.raw.height(),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, SKELETON_MUTED),
+            effective_adjacency_annotations(frame),
+            vec![
+                LegendEntry::new(ADJACENCY_ORTHOGONAL, "orthogonal kept edge"),
+                LegendEntry::new(ADJACENCY_DIAGONAL, "diagonal kept edge"),
+                LegendEntry::new(SKELETON_MUTED, "skeleton pixel"),
             ],
         ),
         gallery_tile_from_rgb_with_annotations(
             "Skeleton overlay",
             frame.raw.width(),
             frame.raw.height(),
-            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, [255, 255, 0]),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, SKELETON),
             topology_annotations(&frame.topology),
             vec![
-                LegendEntry::new([255, 255, 0], "skeleton"),
-                LegendEntry::new([34, 211, 238], "ending + direction"),
-                LegendEntry::new([244, 63, 94], "bifurcation arms"),
-                LegendEntry::new([74, 222, 128], "gap"),
+                LegendEntry::new(SKELETON, "skeleton"),
+                LegendEntry::new(ENDING, "ending + direction"),
+                LegendEntry::new(BIFURCATION, "bifurcation arms"),
+                LegendEntry::new(GAP, "gap"),
             ],
         ),
         gallery_tile_from_rgb_with_annotations(
             "Ridge course vectors",
             frame.raw.width(),
             frame.raw.height(),
-            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, [128, 128, 128]),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, SKELETON_VECTOR_BG),
             ridge_course_vector_annotations(frame),
             vec![
-                LegendEntry::new([128, 128, 128], "skeleton"),
-                LegendEntry::new([16, 185, 129], "ridge-course orientation"),
-                LegendEntry::new([250, 204, 21], "sample point"),
+                LegendEntry::new(SKELETON_VECTOR_BG, "skeleton"),
+                LegendEntry::new(RIDGE_COURSE, "ridge-course orientation"),
+                LegendEntry::new(RIDGE_SAMPLE, "sample point"),
+            ],
+        ),
+        gallery_tile_from_rgb_with_annotations(
+            "RidgeMap graph",
+            frame.raw.width(),
+            frame.raw.height(),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_skeleton, SKELETON_MUTED),
+            ridge_map_annotations(frame),
+            vec![
+                LegendEntry::new(RIDGE_COURSE, "observed course"),
+                LegendEntry::new(RIDGE_INTERPOLATED, "interpolated course/anchor"),
+                LegendEntry::new(RIDGEMAP_JUNCTION, "junction + graph arms"),
+                LegendEntry::new(RIDGEMAP_SPUR, "spur junction"),
+                LegendEntry::new(RIDGEMAP_ENDPOINT, "endpoint node"),
+                LegendEntry::new(RIDGEMAP_BOUNDARY_EXIT, "boundary-exit arrow"),
             ],
         ),
         gallery_tile_with_annotations(
@@ -115,9 +146,9 @@ pub(super) fn write_frame_feature_visualizations(
             &frame.raw,
             endpoint_annotations(&frame.topology_endpoints),
             vec![
-                LegendEntry::new([34, 211, 238], "ordinary endpoint"),
-                LegendEntry::new([96, 165, 250], "border endpoint"),
-                LegendEntry::new([232, 121, 249], "uncertain endpoint"),
+                LegendEntry::new(ENDPOINT_ORDINARY, "ordinary endpoint"),
+                LegendEntry::new(ENDPOINT_BORDER, "border endpoint"),
+                LegendEntry::new(ENDPOINT_UNCERTAIN, "uncertain endpoint"),
             ],
         ),
         gallery_tile_with_annotations(
@@ -125,9 +156,9 @@ pub(super) fn write_frame_feature_visualizations(
             &frame.raw,
             soft_topology_annotations(&frame.topology_soft),
             vec![
-                LegendEntry::new([74, 222, 128], "continuation"),
-                LegendEntry::new([232, 121, 249], "junction arms"),
-                LegendEntry::new([250, 204, 21], "branch anomaly"),
+                LegendEntry::new(SOFT_CONTINUATION, "continuation"),
+                LegendEntry::new(SOFT_JUNCTION, "junction arms"),
+                LegendEntry::new(BRANCH_ANOMALY, "branch anomaly"),
             ],
         ),
         gallery_tile_with_annotations(
@@ -139,27 +170,27 @@ pub(super) fn write_frame_feature_visualizations(
                 &frame.topology,
             ),
             vec![
-                LegendEntry::new([251, 146, 60], "candidate"),
-                LegendEntry::new([249, 115, 22], "rejected sustained arms"),
-                LegendEntry::new([244, 63, 94], "accepted bifurcation"),
-                LegendEntry::new([34, 211, 238], "accepted ending"),
+                LegendEntry::new(CANDIDATE, "candidate"),
+                LegendEntry::new(REJECTED, "rejected sustained arms"),
+                LegendEntry::new(BIFURCATION, "accepted bifurcation"),
+                LegendEntry::new(ENDING, "accepted ending"),
             ],
         ),
         gallery_tile_from_rgb_with_annotations(
             "Trace mask overlay",
             frame.raw.width(),
             frame.raw.height(),
-            draw_mask_overlay_color(&frame.raw, &frame.topology_trace_mask, [255, 128, 0]),
+            draw_mask_overlay_color(&frame.raw, &frame.topology_trace_mask, TRACE_MASK),
             topology_candidate_annotations(
                 &frame.topology_trace_junction_candidates,
                 &[],
                 &frame.topology,
             ),
             vec![
-                LegendEntry::new([255, 128, 0], "trace mask"),
-                LegendEntry::new([251, 146, 60], "trace candidate arms"),
-                LegendEntry::new([244, 63, 94], "accepted bifurcation"),
-                LegendEntry::new([34, 211, 238], "accepted ending"),
+                LegendEntry::new(TRACE_MASK, "trace mask"),
+                LegendEntry::new(CANDIDATE, "trace candidate arms"),
+                LegendEntry::new(BIFURCATION, "accepted bifurcation"),
+                LegendEntry::new(ENDING, "accepted ending"),
             ],
         ),
         gallery_tile_with_annotations(
@@ -171,17 +202,32 @@ pub(super) fn write_frame_feature_visualizations(
                 &frame.topology,
             ),
             vec![
-                LegendEntry::new([251, 146, 60], "trace candidate"),
-                LegendEntry::new([244, 63, 94], "accepted bifurcation"),
-                LegendEntry::new([34, 211, 238], "accepted ending"),
+                LegendEntry::new(CANDIDATE, "trace candidate"),
+                LegendEntry::new(BIFURCATION, "accepted bifurcation"),
+                LegendEntry::new(ENDING, "accepted ending"),
             ],
         ),
     ]);
+    if let Some(tile) = high_res_topology_skeleton_tile(frame) {
+        tiles.push(tile);
+    }
     if frame.features.is_empty() {
         return write_frame_gallery_assets(output, name, &tiles);
     }
     tiles.extend(descriptor_gallery_tiles(&frame.features));
     write_frame_gallery_assets(output, name, &tiles)
+}
+
+fn high_res_topology_skeleton_tile(frame: &FrameInput) -> Option<GalleryTile> {
+    if frame.topology_raw_skeleton_high_res.dimensions() == frame.topology_raw_skeleton.dimensions()
+    {
+        None
+    } else {
+        Some(gallery_tile_from_gray(
+            "Raw topology skeleton high-res",
+            &frame.topology_raw_skeleton_high_res,
+        ))
+    }
 }
 
 fn draw_mask_overlay_color(image: &GrayImage, mask: &GrayImage, color: [u8; 3]) -> Vec<u8> {

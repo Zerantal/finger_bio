@@ -4,8 +4,9 @@ use std::path::Path;
 use finger_bio_core::{MosaicEdge, SimilarityTransform};
 
 use super::{
-    AppResult, ContactBlobSupportSummary, FrameInput, contact_blob_support_summary, frame_name,
-    frame_topology_evidence, ridge_course_vectors, topology_promotion_config, yes_no,
+    AppResult, ContactBlobSupportSummary, FrameInput, TopologyFeatureSource,
+    contact_blob_support_summary, frame_name, frame_topology_evidence, ridge_course_vectors,
+    topology_feature_source_name, topology_promotion_config, yes_no,
 };
 use crate::topology_common::{topology_anchor_descriptors_for, topology_anchors_by_item};
 use finger_bio_core::topology_hypothesis_stats;
@@ -47,6 +48,7 @@ pub(super) fn write_frame_ground_truth_report(
     frames: &[FrameInput],
     edges: &[MosaicEdge],
     ground_truth_csv: &Path,
+    topology_feature_source: TopologyFeatureSource,
 ) -> AppResult<()> {
     let aliases = frame_aliases(frames);
     let rows = read_ground_truth_rows(ground_truth_csv)?;
@@ -96,7 +98,7 @@ pub(super) fn write_frame_ground_truth_report(
 
     let ridge_flow = write_ground_truth_ridge_flow_csv(output_dir, frames, &pairs)?;
     let contact_blobs = write_ground_truth_contact_blob_csv(output_dir, frames, &pairs)?;
-    write_ground_truth_pairwise_csv(output_dir, frames, edges, &pairs)?;
+    write_ground_truth_pairwise_csv(output_dir, frames, edges, &pairs, topology_feature_source)?;
     write_ground_truth_markdown(
         output_dir,
         frames,
@@ -140,8 +142,9 @@ fn write_ground_truth_pairwise_csv(
     frames: &[FrameInput],
     edges: &[MosaicEdge],
     pairs: &[GroundTruthPair],
+    topology_feature_source: TopologyFeatureSource,
 ) -> AppResult<()> {
-    let evidence = frame_topology_evidence(frames);
+    let evidence = frame_topology_evidence(frames, topology_feature_source);
     let topology_config = topology_promotion_config();
     let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
     let anchors_by_frame = topology_anchors_by_item(frames.len(), &anchor_descriptors);
@@ -153,6 +156,7 @@ fn write_ground_truth_pairwise_csv(
 
     let mut writer = csv::Writer::from_path(output_dir.join("ground-truth-pairwise.csv"))?;
     writer.write_record([
+        "topology_source",
         "manual_a_label",
         "manual_b_label",
         "a",
@@ -225,6 +229,7 @@ fn write_ground_truth_pairwise_csv(
             )
         });
         writer.write_record([
+            topology_feature_source_name(topology_feature_source).to_owned(),
             pair.a_label.clone(),
             pair.b_label.clone(),
             frame_name(a),

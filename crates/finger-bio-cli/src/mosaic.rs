@@ -193,6 +193,9 @@ fn validate_options(options: &MosaicOptions) -> AppResult<()> {
     if options.jobs == 0 || options.chunksize == 0 {
         return Err("jobs and chunksize must be positive".into());
     }
+    if options.topology_thinning_scale == 0 {
+        return Err("topology-thinning-scale must be positive".into());
+    }
     if !options.max_orientation_rms_degrees.is_finite()
         || options.max_orientation_rms_degrees <= 0.0
         || !options.max_pair_distance_rms.is_finite()

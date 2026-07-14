@@ -1,7 +1,9 @@
 use std::error::Error;
 
 use clap::ValueEnum;
-use finger_bio_core::{DescriptorMode, FeatureConfig, ForegroundConfig, TopologyPolarity};
+use finger_bio_core::{
+    DescriptorMode, FeatureConfig, ForegroundConfig, TopologyPolarity, TopologyThinningAlgorithm,
+};
 
 pub(crate) type AppError = Box<dyn Error + Send + Sync>;
 pub(crate) type AppResult<T> = Result<T, AppError>;
@@ -26,6 +28,29 @@ pub(crate) fn descriptor_choice_name(value: DescriptorChoice) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub(crate) enum TopologyThinningChoice {
+    #[default]
+    ZhangSuen,
+    GuoHall,
+}
+
+pub(crate) fn topology_thinning_choice_name(value: TopologyThinningChoice) -> &'static str {
+    match value {
+        TopologyThinningChoice::ZhangSuen => "zhang-suen",
+        TopologyThinningChoice::GuoHall => "guo-hall",
+    }
+}
+
+impl From<TopologyThinningChoice> for TopologyThinningAlgorithm {
+    fn from(value: TopologyThinningChoice) -> Self {
+        match value {
+            TopologyThinningChoice::ZhangSuen => Self::ZhangSuen,
+            TopologyThinningChoice::GuoHall => Self::GuoHall,
+        }
+    }
+}
+
 impl From<DescriptorChoice> for DescriptorMode {
     fn from(value: DescriptorChoice) -> Self {
         match value {
@@ -46,6 +71,8 @@ pub(crate) struct FrameFeatureOptions {
     pub(crate) nonmax_radius: usize,
     pub(crate) ridge_foreground: bool,
     pub(crate) topology_polarity: TopologyPolarity,
+    pub(crate) topology_thinning: TopologyThinningChoice,
+    pub(crate) topology_thinning_scale: usize,
 }
 
 pub(crate) fn feature_config_for_descriptor(descriptor_mode: DescriptorChoice) -> FeatureConfig {
@@ -66,6 +93,8 @@ pub(crate) fn frame_feature_config(
         nonmax_radius: options.nonmax_radius,
         descriptor_mode: descriptor_mode.into(),
         topology_polarity: options.topology_polarity,
+        topology_thinning: options.topology_thinning.into(),
+        topology_thinning_scale: options.topology_thinning_scale,
         foreground: ForegroundConfig {
             ridge_filter: options.ridge_foreground,
             ..ForegroundConfig::default()

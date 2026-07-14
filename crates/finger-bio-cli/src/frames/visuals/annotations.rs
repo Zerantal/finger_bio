@@ -6,7 +6,7 @@ pub(super) fn feature_annotations(features: &[Feature]) -> Vec<GalleryAnnotation
         .map(|feature| GalleryAnnotation::Cross {
             x: feature.x as f64,
             y: feature.y as f64,
-            color: [255, 196, 64],
+            color: KEYPOINT,
             radius: 1.25,
             width: 2,
         })
@@ -17,17 +17,30 @@ pub(super) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<G
     let mut annotations = Vec::new();
     for endpoint in endpoints {
         let color = match endpoint.class {
-            RidgeEndpointClass::Ordinary => [34, 211, 238],
-            RidgeEndpointClass::BorderTruncated => [96, 165, 250],
-            RidgeEndpointClass::UncertaintyTruncated => [232, 121, 249],
+            RidgeEndpointClass::Ordinary => ENDPOINT_ORDINARY,
+            RidgeEndpointClass::BorderTruncated => ENDPOINT_BORDER,
+            RidgeEndpointClass::UncertaintyTruncated => ENDPOINT_UNCERTAIN,
         };
-        annotations.push(GalleryAnnotation::Cross {
-            x: endpoint.x,
-            y: endpoint.y,
-            color,
-            radius: 1.5,
-            width: 2,
-        });
+        match endpoint.class {
+            RidgeEndpointClass::BorderTruncated => {
+                annotations.push(GalleryAnnotation::Circle {
+                    x: endpoint.x,
+                    y: endpoint.y,
+                    radius: 0.75,
+                    color,
+                    width: 1,
+                });
+            }
+            RidgeEndpointClass::Ordinary | RidgeEndpointClass::UncertaintyTruncated => {
+                annotations.push(GalleryAnnotation::Cross {
+                    x: endpoint.x,
+                    y: endpoint.y,
+                    color,
+                    radius: 1.5,
+                    width: 2,
+                });
+            }
+        }
         annotations.push(GalleryAnnotation::Arrow {
             x0: endpoint.x,
             y0: endpoint.y,
@@ -44,9 +57,10 @@ pub(super) fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<Gallery
     let mut annotations = Vec::new();
     for event in events {
         let color = match event.kind {
-            RidgeTopologyKind::Ending => [34, 211, 238],
-            RidgeTopologyKind::Bifurcation => [244, 63, 94],
-            RidgeTopologyKind::Gap => [74, 222, 128],
+            RidgeTopologyKind::Ending => ENDING,
+            RidgeTopologyKind::Bifurcation => BIFURCATION,
+            RidgeTopologyKind::Spur => SPUR,
+            RidgeTopologyKind::Gap => GAP,
         };
         if let (Some(other_x), Some(other_y)) = (event.other_x, event.other_y) {
             annotations.push(GalleryAnnotation::Line {
@@ -83,8 +97,8 @@ pub(super) fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<Gal
     let mut annotations = Vec::new();
     for event in events {
         let color = match event.kind {
-            SoftTopologyKind::Continuation => [74, 222, 128],
-            SoftTopologyKind::Junction => [232, 121, 249],
+            SoftTopologyKind::Continuation => SOFT_CONTINUATION,
+            SoftTopologyKind::Junction => SOFT_JUNCTION,
         };
         if let (Some(other_x), Some(other_y)) = (event.other_x, event.other_y) {
             annotations.push(GalleryAnnotation::Line {
@@ -127,7 +141,7 @@ pub(super) fn topology_candidate_annotations(
         annotations.push(GalleryAnnotation::Cross {
             x: event.x,
             y: event.y,
-            color: [251, 146, 60],
+            color: CANDIDATE,
             radius: 3.0,
             width: 2,
         });
@@ -137,7 +151,7 @@ pub(super) fn topology_candidate_annotations(
                 y0: event.y,
                 x1: event.x + direction.cos() * 10.0,
                 y1: event.y + direction.sin() * 10.0,
-                color: [251, 146, 60],
+                color: CANDIDATE,
                 width: 2,
             });
         }
@@ -146,7 +160,7 @@ pub(super) fn topology_candidate_annotations(
         annotations.push(GalleryAnnotation::Cross {
             x: rejection.x,
             y: rejection.y,
-            color: [249, 115, 22],
+            color: REJECTED,
             radius: 2.5,
             width: 2,
         });
@@ -156,16 +170,17 @@ pub(super) fn topology_candidate_annotations(
                 y0: rejection.y,
                 x1: rejection.x + direction.cos() * 10.0,
                 y1: rejection.y + direction.sin() * 10.0,
-                color: [249, 115, 22],
+                color: REJECTED,
                 width: 2,
             });
         }
     }
     for event in accepted {
         let color = match event.kind {
-            RidgeTopologyKind::Ending => [34, 211, 238],
-            RidgeTopologyKind::Bifurcation => [244, 63, 94],
-            RidgeTopologyKind::Gap => [74, 222, 128],
+            RidgeTopologyKind::Ending => ENDING,
+            RidgeTopologyKind::Bifurcation => BIFURCATION,
+            RidgeTopologyKind::Spur => SPUR,
+            RidgeTopologyKind::Gap => GAP,
         };
         for direction in &event.directions {
             annotations.push(GalleryAnnotation::Arrow {
@@ -192,6 +207,7 @@ fn topology_direction_length(kind: RidgeTopologyKind) -> f64 {
     match kind {
         RidgeTopologyKind::Ending => 10.0,
         RidgeTopologyKind::Bifurcation => 12.0,
+        RidgeTopologyKind::Spur => 8.0,
         RidgeTopologyKind::Gap => 8.0,
     }
 }
@@ -224,7 +240,7 @@ pub(super) fn topology_orientation_field_annotations(
                 y0: y as f64 - angle.sin() * half_length,
                 x1: x as f64 + angle.cos() * half_length,
                 y1: y as f64 + angle.sin() * half_length,
-                color: [34, 211, 238],
+                color: ENDING,
                 width: 2,
             });
         }
@@ -233,12 +249,15 @@ pub(super) fn topology_orientation_field_annotations(
 }
 
 pub(super) fn topology_anchor_descriptor_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
-    let descriptors = frame_topology_anchor_descriptors(std::slice::from_ref(frame));
+    let descriptors = frame_topology_anchor_descriptors(
+        std::slice::from_ref(frame),
+        TopologyFeatureSource::Legacy,
+    );
     let mut annotations = Vec::new();
     for descriptor in &descriptors {
         let anchor_color = match descriptor.kind {
-            TopologyAnchorKind::Ending => [34, 211, 238],
-            TopologyAnchorKind::Bifurcation => [244, 63, 94],
+            TopologyAnchorKind::Ending => ENDING,
+            TopologyAnchorKind::Bifurcation => BIFURCATION,
         };
         annotations.push(GalleryAnnotation::Cross {
             x: descriptor.x,
@@ -265,7 +284,7 @@ pub(super) fn topology_anchor_descriptor_annotations(frame: &FrameInput) -> Vec<
             annotations.push(GalleryAnnotation::Cross {
                 x: sample_x,
                 y: sample_y,
-                color: [74, 222, 128],
+                color: GAP,
                 radius: 0.8,
                 width: 1,
             });
@@ -275,7 +294,7 @@ pub(super) fn topology_anchor_descriptor_annotations(frame: &FrameInput) -> Vec<
                 y0: sample_y - angle.sin() * 3.0,
                 x1: sample_x + angle.cos() * 3.0,
                 y1: sample_y + angle.sin() * 3.0,
-                color: [74, 222, 128],
+                color: GAP,
                 width: 2,
             });
         }
@@ -292,16 +311,376 @@ pub(super) fn ridge_course_vector_annotations(frame: &FrameInput) -> Vec<Gallery
             y0: sample.y - sample.angle.sin() * half_length,
             x1: sample.x + sample.angle.cos() * half_length,
             y1: sample.y + sample.angle.sin() * half_length,
-            color: [16, 185, 129],
+            color: RIDGE_COURSE,
             width: 2,
         });
         annotations.push(GalleryAnnotation::Cross {
             x: sample.x,
             y: sample.y,
-            color: [250, 204, 21],
+            color: RIDGE_SAMPLE,
             radius: 0.6,
             width: 1,
         });
     }
     annotations
+}
+
+pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
+    let mut annotations = Vec::new();
+    for course in &frame.topology_ridge_map.courses {
+        if ridge_map_course_is_boundary_artifact(frame, course) {
+            continue;
+        }
+        for (segment_index, segment) in course.polyline.windows(2).enumerate() {
+            let color = ridge_map_segment_color(course, segment_index);
+            annotations.push(GalleryAnnotation::Line {
+                x0: segment[0].x,
+                y0: segment[0].y,
+                x1: segment[1].x,
+                y1: segment[1].y,
+                color,
+                width: if segment_is_inferred(course, segment_index) {
+                    3
+                } else {
+                    2
+                },
+            });
+        }
+    }
+    for node in &frame.topology_ridge_map.nodes {
+        if ridge_map_node_is_boundary_artifact(frame, node.id) {
+            continue;
+        }
+        let arms = ridge_map_node_arm_tangents(frame, node.id);
+        let color = ridge_map_node_color(frame, node.id, node.kind, &arms);
+        match node.kind {
+            RidgeNodeKind::Junction => {
+                let is_spur = ridge_map_junction_is_spur(frame, node.id, &arms);
+                for arm in &arms {
+                    if is_spur {
+                        annotations.push(GalleryAnnotation::Line {
+                            x0: node.position.x,
+                            y0: node.position.y,
+                            x1: node.position.x + arm.direction.cos() * 4.0,
+                            y1: node.position.y + arm.direction.sin() * 4.0,
+                            color,
+                            width: 2,
+                        });
+                    } else {
+                        annotations.push(GalleryAnnotation::Arrow {
+                            x0: node.position.x,
+                            y0: node.position.y,
+                            x1: node.position.x + arm.direction.cos() * 8.0,
+                            y1: node.position.y + arm.direction.sin() * 8.0,
+                            color,
+                            width: 2,
+                        });
+                    }
+                }
+                annotations.push(GalleryAnnotation::FilledCircle {
+                    x: node.position.x,
+                    y: node.position.y,
+                    radius: 1.25,
+                    color,
+                });
+            }
+            RidgeNodeKind::InterpolationAnchor | RidgeNodeKind::ProjectionAnchor => {
+                annotations.push(GalleryAnnotation::Circle {
+                    x: node.position.x,
+                    y: node.position.y,
+                    radius: 0.9,
+                    color,
+                    width: 1,
+                });
+                annotations.push(GalleryAnnotation::Cross {
+                    x: node.position.x,
+                    y: node.position.y,
+                    color,
+                    radius: 1.0,
+                    width: 1,
+                });
+            }
+            RidgeNodeKind::Endpoint => {
+                annotations.push(GalleryAnnotation::FilledCircle {
+                    x: node.position.x,
+                    y: node.position.y,
+                    radius: 1.6,
+                    color,
+                });
+            }
+            RidgeNodeKind::BoundaryExit => {
+                annotations.push(GalleryAnnotation::Circle {
+                    x: node.position.x,
+                    y: node.position.y,
+                    radius: 1.8,
+                    color,
+                    width: 1,
+                });
+            }
+        }
+    }
+    annotations
+}
+
+fn ridge_map_node_arm_tangents(
+    frame: &FrameInput,
+    node_id: RidgeNodeId,
+) -> Vec<finger_bio_core::RidgeCourseTangent> {
+    const GRAPH_ARM_TRACE_DISTANCE: f64 = 12.0;
+    let mut arms = frame
+        .topology_ridge_map
+        .incident_courses(node_id)
+        .into_iter()
+        .filter(|course| !ridge_map_course_is_boundary_artifact(frame, course))
+        .filter_map(|course| course.tangent_from_node(node_id, GRAPH_ARM_TRACE_DISTANCE))
+        .collect::<Vec<_>>();
+    arms.sort_by(|left, right| left.direction.total_cmp(&right.direction));
+    arms
+}
+
+pub(super) fn effective_adjacency_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
+    frame
+        .topology_effective_adjacency_edges
+        .iter()
+        .map(|(from, to)| {
+            let from_x = (*from % frame.raw.width()) as f64;
+            let from_y = (*from / frame.raw.width()) as f64;
+            let to_x = (*to % frame.raw.width()) as f64;
+            let to_y = (*to / frame.raw.width()) as f64;
+            let diagonal = from_x != to_x && from_y != to_y;
+            GalleryAnnotation::Line {
+                x0: from_x,
+                y0: from_y,
+                x1: to_x,
+                y1: to_y,
+                color: if diagonal {
+                    ADJACENCY_DIAGONAL
+                } else {
+                    ADJACENCY_ORTHOGONAL
+                },
+                width: if diagonal { 2 } else { 1 },
+            }
+        })
+        .collect()
+}
+
+fn ridge_map_node_is_boundary_artifact(frame: &FrameInput, node_id: RidgeNodeId) -> bool {
+    let Some(node) = frame.topology_ridge_map.node(node_id) else {
+        return false;
+    };
+    if node.kind != RidgeNodeKind::BoundaryExit {
+        return false;
+    }
+    let incident = frame.topology_ridge_map.incident_courses(node_id);
+    !incident.is_empty()
+        && incident
+            .iter()
+            .all(|course| ridge_map_course_is_boundary_artifact(frame, course))
+}
+
+fn ridge_map_course_is_boundary_artifact(frame: &FrameInput, course: &RidgeCourse) -> bool {
+    let from_boundary = frame
+        .topology_ridge_map
+        .node(course.from)
+        .is_some_and(|node| node.kind == RidgeNodeKind::BoundaryExit);
+    let to_boundary = frame
+        .topology_ridge_map
+        .node(course.to)
+        .is_some_and(|node| node.kind == RidgeNodeKind::BoundaryExit);
+    from_boundary
+        && to_boundary
+        && course.polyline.iter().all(|point| {
+            point.x <= 0.0
+                || point.y <= 0.0
+                || point.x >= (frame.raw.width() - 1) as f64
+                || point.y >= (frame.raw.height() - 1) as f64
+        })
+}
+
+fn ridge_map_segment_color(course: &RidgeCourse, segment_index: usize) -> [u8; 3] {
+    if segment_is_inferred(course, segment_index) {
+        return match course.kind {
+            RidgeCourseKind::InterpolatedGap => RIDGE_INTERPOLATED,
+            RidgeCourseKind::ObservedSkeleton => RIDGE_OBSERVED_INFERRED,
+        };
+    }
+    match course.topology_role {
+        RidgeTopologyRole::Core => RIDGE_COURSE,
+        RidgeTopologyRole::Candidate => RIDGE_COURSE_CANDIDATE,
+        RidgeTopologyRole::Excluded => RIDGE_COURSE_EXCLUDED,
+    }
+}
+
+fn segment_is_inferred(course: &RidgeCourse, segment_index: usize) -> bool {
+    course
+        .evidence
+        .sample_inferred
+        .get(segment_index)
+        .copied()
+        .unwrap_or(false)
+        || course
+            .evidence
+            .sample_inferred
+            .get(segment_index + 1)
+            .copied()
+            .unwrap_or(false)
+}
+
+fn ridge_map_node_color(
+    frame: &FrameInput,
+    node_id: RidgeNodeId,
+    kind: RidgeNodeKind,
+    arms: &[finger_bio_core::RidgeCourseTangent],
+) -> [u8; 3] {
+    match kind {
+        RidgeNodeKind::Endpoint => RIDGEMAP_ENDPOINT,
+        RidgeNodeKind::Junction if ridge_map_junction_is_spur(frame, node_id, arms) => {
+            RIDGEMAP_SPUR
+        }
+        RidgeNodeKind::Junction => RIDGEMAP_JUNCTION,
+        RidgeNodeKind::BoundaryExit => RIDGEMAP_BOUNDARY_EXIT,
+        RidgeNodeKind::InterpolationAnchor => RIDGEMAP_INTERPOLATION_ANCHOR,
+        RidgeNodeKind::ProjectionAnchor => RIDGEMAP_PROJECTION_ANCHOR,
+    }
+}
+
+fn ridge_map_junction_is_spur(
+    frame: &FrameInput,
+    node_id: RidgeNodeId,
+    arms: &[finger_bio_core::RidgeCourseTangent],
+) -> bool {
+    const RIDGEMAP_HARD_JUNCTION_MIN_ARM_LENGTH: f64 = 7.0;
+    arms.len() >= 3
+        && arms
+            .iter()
+            .map(|arm| {
+                ridge_map_sustained_arm_length(
+                    frame,
+                    node_id,
+                    arm.course_id,
+                    12.0,
+                    RIDGEMAP_HARD_JUNCTION_MIN_ARM_LENGTH,
+                )
+            })
+            .min_by(f64::total_cmp)
+            .is_some_and(|min_length| min_length < RIDGEMAP_HARD_JUNCTION_MIN_ARM_LENGTH)
+}
+
+fn ridge_map_sustained_arm_length(
+    frame: &FrameInput,
+    start_node: RidgeNodeId,
+    start_course: finger_bio_core::RidgeCourseId,
+    target_length: f64,
+    spur_arm_threshold: f64,
+) -> f64 {
+    let ridge_map = &frame.topology_ridge_map;
+    let Some(course) = ridge_map.course(start_course) else {
+        return 0.0;
+    };
+    let Some(initial_tangent) = course.tangent_from_node(start_node, target_length) else {
+        return 0.0;
+    };
+    let mut total = course.length().min(target_length);
+    if total >= target_length {
+        return target_length;
+    }
+    let Some(mut current_node) = other_course_node(course.from, course.to, start_node) else {
+        return total;
+    };
+    let mut previous_course = start_course;
+    let mut direction = initial_tangent.direction;
+    let mut visited = vec![start_course];
+    while total < target_length
+        && ridge_map_node_has_short_side_spur(
+            frame,
+            current_node,
+            previous_course,
+            spur_arm_threshold,
+        )
+    {
+        let Some((next_course_id, next_node, next_direction, next_length)) =
+            ridge_map_straightest_continuation(frame, current_node, previous_course, direction)
+        else {
+            break;
+        };
+        if visited.contains(&next_course_id) {
+            break;
+        }
+        visited.push(next_course_id);
+        total = (total + next_length).min(target_length);
+        current_node = next_node;
+        previous_course = next_course_id;
+        direction = next_direction;
+    }
+    total
+}
+
+fn ridge_map_node_has_short_side_spur(
+    frame: &FrameInput,
+    node_id: RidgeNodeId,
+    incoming_course: finger_bio_core::RidgeCourseId,
+    spur_arm_threshold: f64,
+) -> bool {
+    let Some(node) = frame.topology_ridge_map.node(node_id) else {
+        return false;
+    };
+    if node.kind != RidgeNodeKind::Junction {
+        return false;
+    }
+    frame
+        .topology_ridge_map
+        .incident_courses(node_id)
+        .into_iter()
+        .filter(|course| course.id != incoming_course)
+        .any(|course| course.length() < spur_arm_threshold)
+}
+
+fn ridge_map_straightest_continuation(
+    frame: &FrameInput,
+    node_id: RidgeNodeId,
+    incoming_course: finger_bio_core::RidgeCourseId,
+    direction: f64,
+) -> Option<(finger_bio_core::RidgeCourseId, RidgeNodeId, f64, f64)> {
+    const MAX_CONTINUATION_DIRECTION_ERROR: f64 = 60.0_f64.to_radians();
+    const MIN_CONTINUATION_LENGTH: f64 = 7.0;
+    frame
+        .topology_ridge_map
+        .incident_courses(node_id)
+        .into_iter()
+        .filter(|course| course.id != incoming_course)
+        .filter(|course| course.length() >= MIN_CONTINUATION_LENGTH)
+        .filter_map(|course| {
+            let tangent = course.tangent_from_node(node_id, 12.0)?;
+            let other = other_course_node(course.from, course.to, node_id)?;
+            Some((
+                course.id,
+                other,
+                tangent.direction,
+                course.length(),
+                angle_delta(direction, tangent.direction),
+            ))
+        })
+        .filter(|candidate| candidate.4 <= MAX_CONTINUATION_DIRECTION_ERROR)
+        .min_by(|left, right| left.4.total_cmp(&right.4))
+        .map(|(course_id, node_id, direction, length, _)| (course_id, node_id, direction, length))
+}
+
+fn other_course_node(
+    from: RidgeNodeId,
+    to: RidgeNodeId,
+    node_id: RidgeNodeId,
+) -> Option<RidgeNodeId> {
+    if from == node_id {
+        Some(to)
+    } else if to == node_id {
+        Some(from)
+    } else {
+        None
+    }
+}
+
+fn angle_delta(first: f64, second: f64) -> f64 {
+    let delta = (first - second + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI)
+        - std::f64::consts::PI;
+    delta.abs()
 }

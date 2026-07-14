@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 
 use super::{
-    GalleryAnnotation, GalleryTile, GrayImage, LegendEntry, gallery_tile_from_rgb_with_annotations,
+    CONTACT_BLOB, CONTACT_SELECTED, CONTACT_UNSELECTED, GalleryAnnotation, GalleryTile, GrayImage,
+    LegendEntry, gallery_tile_from_rgb_with_annotations,
 };
 
 const CONTACT_BLOB_MIN_AREA: usize = 4;
-const CONTACT_BLOB_COLOR: [u8; 3] = [244, 63, 94];
 
 const CONTACT_EXTREME_CAPTIONS: [(&str, ContactExtreme); 2] = [
     ("Contact peak 98th", ContactExtreme::Peak(0.98)),
@@ -31,10 +31,7 @@ pub(super) fn contact_extreme_gallery_tiles(image: &GrayImage) -> Vec<GalleryTil
                 image.height(),
                 contact_mask_rgb(&mask),
                 contact_blob_annotations(&mask, image.width(), image.height()),
-                vec![LegendEntry::new(
-                    CONTACT_BLOB_COLOR,
-                    "contact blob centroid",
-                )],
+                vec![LegendEntry::new(CONTACT_BLOB, "contact blob centroid")],
             )
         })
         .collect()
@@ -55,9 +52,9 @@ fn contact_mask_rgb(mask: &[bool]) -> Vec<u8> {
     let mut output = Vec::with_capacity(mask.len() * 3);
     for selected in mask {
         output.extend(if *selected {
-            [0, 0, 0]
+            CONTACT_SELECTED
         } else {
-            [255, 255, 255]
+            CONTACT_UNSELECTED
         });
     }
     output
@@ -95,7 +92,7 @@ fn contact_blob_annotations(mask: &[bool], width: usize, height: usize) -> Vec<G
                 x: blob.centroid_x,
                 y: blob.centroid_y,
                 radius: blob_radius(blob.area),
-                color: CONTACT_BLOB_COLOR,
+                color: CONTACT_BLOB,
                 width: 2,
             });
         }

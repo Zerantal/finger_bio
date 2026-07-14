@@ -8,7 +8,8 @@ use finger_bio_core::{
     DescriptorEvidence, EdgeAcceptanceConfig, EdgeMeasurementConfig, FeatureConfig,
     ForegroundConfig, MatchConfig, MosaicEdge, PatchEvidence, SimilarityTransform,
     apply_combined_topology_promotion, apply_edge_acceptance, connected_components,
-    extract_features, measure_descriptor_edge, measure_mosaic_edge,
+    extract_features, measure_descriptor_edge, measure_mosaic_edge, ridgemap_derived_endpoints,
+    ridgemap_derived_soft_topology, ridgemap_derived_topology,
 };
 use rand::prelude::*;
 use rayon::prelude::*;
@@ -58,6 +59,18 @@ pub(super) fn run_simulation(
         raw.into_par_iter()
             .map(|raw| {
                 let extraction = extract_features(&raw.image, feature_config)?;
+                let ridgemap_topology = ridgemap_derived_topology(
+                    &extraction.topology_ridge_map,
+                    raw.image.dimensions(),
+                );
+                let ridgemap_topology_endpoints = ridgemap_derived_endpoints(
+                    &extraction.topology_ridge_map,
+                    raw.image.dimensions(),
+                );
+                let ridgemap_topology_soft = ridgemap_derived_soft_topology(
+                    &extraction.topology_ridge_map,
+                    &ridgemap_topology_endpoints,
+                );
                 Ok(MosaicPatch {
                     raw,
                     foreground: extraction.foreground,
@@ -68,6 +81,10 @@ pub(super) fn run_simulation(
                     topology_binary: extraction.topology_binary,
                     topology_endpoints: extraction.topology_endpoints,
                     topology: extraction.topology,
+                    ridgemap_topology_endpoints,
+                    ridgemap_topology,
+                    topology_soft: extraction.topology_soft,
+                    ridgemap_topology_soft,
                     topology_orientation: extraction.topology_orientation,
                     topology_coherence: extraction.topology_coherence,
                     features: extraction.features,
@@ -137,7 +154,7 @@ pub(super) fn run_simulation(
         },
     );
     if options.enable_combined_topology_promotion {
-        let evidence = mosaic_topology_evidence(&patches);
+        let evidence = mosaic_topology_evidence(&patches, options);
         apply_combined_topology_promotion(
             &evidence,
             &mut edges,
@@ -196,6 +213,8 @@ fn feature_config(options: &MosaicOptions) -> FeatureConfig {
         nonmax_radius: options.nonmax_radius,
         descriptor_mode: options.descriptor_mode.into(),
         topology_polarity: Default::default(),
+        topology_thinning: options.topology_thinning.into(),
+        topology_thinning_scale: options.topology_thinning_scale,
         foreground: ForegroundConfig {
             enabled: !options.no_foreground_mask,
             ridge_filter: !options.no_ridge_foreground,

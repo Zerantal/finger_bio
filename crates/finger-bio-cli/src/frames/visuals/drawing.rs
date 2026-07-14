@@ -90,6 +90,35 @@ pub(super) fn draw_rgb_circle_fine(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn draw_filled_rgb_circle_fine(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    color: [u8; 3],
+) {
+    let min_x = (center_x - radius).floor().max(0.0) as usize;
+    let max_x = (center_x + radius).ceil().min((width - 1) as f64) as usize;
+    let min_y = (center_y - radius).floor().max(0.0) as usize;
+    let max_y = (center_y + radius).ceil().min((height - 1) as f64) as usize;
+    let radius_sq = radius * radius;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dx = x as f64 + 0.5 - center_x;
+            let dy = y as f64 + 0.5 - center_y;
+            if dx * dx + dy * dy <= radius_sq {
+                let index = (y * width + x) * 3;
+                if index + 2 < pixels.len() {
+                    pixels[index..index + 3].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_rgb_line_fine(
     pixels: &mut [u8],
     width: usize,

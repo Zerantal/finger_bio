@@ -339,10 +339,17 @@ fn benchmark_case_report(cases: &[BenchmarkCase]) -> String {
         .iter()
         .map(|case| {
             format!(
-                "- {}: sample_mode={} descriptor_mode={} patches={} patch_order_seed={}\n",
+                "- {}: sample_mode={} descriptor_mode={} topology_source={} topology_thinning={} topology_thinning_scale={} patches={} patch_order_seed={}\n",
                 case.name,
                 sample_mode_name(case.options.sample_mode),
                 descriptor_choice_name(case.options.descriptor_mode),
+                if case.options.use_legacy_topology {
+                    "legacy"
+                } else {
+                    "ridgemap"
+                },
+                topology_thinning_choice_name(case.options.topology_thinning),
+                case.options.topology_thinning_scale,
                 case.options
                     .patches
                     .map_or_else(String::new, |value| value.to_string()),

@@ -12,7 +12,10 @@ use crate::topology_common::{
     topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
 };
 
-pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyPatchEvidence<'_>> {
+pub(super) fn mosaic_topology_evidence<'a>(
+    patches: &'a [MosaicPatch],
+    options: &MosaicOptions,
+) -> Vec<TopologyPatchEvidence<'a>> {
     patches
         .iter()
         .enumerate()
@@ -21,9 +24,21 @@ pub(super) fn mosaic_topology_evidence(patches: &[MosaicPatch]) -> Vec<TopologyP
             dimensions: patch.raw.image.dimensions(),
             features: &patch.features,
             topology_binary: &patch.topology_binary,
-            topology_events: &patch.topology,
-            topology_soft: &[],
-            topology_endpoints: &patch.topology_endpoints,
+            topology_events: if options.use_legacy_topology {
+                &patch.topology
+            } else {
+                &patch.ridgemap_topology
+            },
+            topology_soft: if options.use_legacy_topology {
+                &patch.topology_soft
+            } else {
+                &patch.ridgemap_topology_soft
+            },
+            topology_endpoints: if options.use_legacy_topology {
+                &patch.topology_endpoints
+            } else {
+                &patch.ridgemap_topology_endpoints
+            },
             topology_orientation: &patch.topology_orientation,
             topology_coherence: &patch.topology_coherence,
         })
@@ -117,7 +132,7 @@ pub(super) fn topology_promotion_diagnostics(
     identity: &str,
     seed: u64,
 ) -> Vec<TopologyPromotionDiagnostic> {
-    let evidence = mosaic_topology_evidence(&result.patches);
+    let evidence = mosaic_topology_evidence(&result.patches, options);
     let config = topology_promotion_config();
     let anchor_descriptors = topology_anchor_descriptors_for(&evidence);
     let anchors_by_patch = topology_anchors_by_item(result.patches.len(), &anchor_descriptors);
