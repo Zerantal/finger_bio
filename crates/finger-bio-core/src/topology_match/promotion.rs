@@ -262,6 +262,7 @@ pub fn combined_topology_promotion_descriptor_gate(
         && edge.inliers >= config.min_inliers
         && edge.average_hamming <= config.max_hamming
         && edge.residual_rms <= config.max_residual
+        && edge.orientation_rms_degrees <= config.max_orientation_rms_degrees
 }
 
 #[must_use]
@@ -272,6 +273,7 @@ pub fn combined_topology_promotion_candidate_gate(
     candidate.inliers >= config.min_inliers
         && candidate.average_hamming <= config.max_hamming
         && candidate.residual_rms <= config.max_residual
+        && candidate.orientation_rms_degrees <= config.max_orientation_rms_degrees
 }
 
 #[must_use]
@@ -442,5 +444,17 @@ mod tests {
         candidate.neighbor_consistency = 0.83;
 
         assert!(combined_topology_ambiguity_gate(&edge, &candidate));
+    }
+
+    #[test]
+    fn topology_promotion_candidate_gate_rejects_high_orientation_rms() {
+        let mut candidate = promotion_candidate(8, 2);
+        candidate.orientation_rms_degrees =
+            TopologyPromotionConfig::default().max_orientation_rms_degrees + 0.1;
+
+        assert!(!combined_topology_promotion_candidate_gate(
+            &candidate,
+            TopologyPromotionConfig::default()
+        ));
     }
 }

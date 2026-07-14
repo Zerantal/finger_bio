@@ -83,6 +83,7 @@ const TOPOLOGY_ANCHOR_PROMOTE_MIN_NEIGHBOR: f64 = 0.25;
 const CONTACT_BLOB_PROMOTE_MIN_INLIERS: usize = 4;
 const CONTACT_BLOB_PROMOTE_MAX_HAMMING: f64 = 32.0;
 const CONTACT_BLOB_PROMOTE_MAX_RESIDUAL: f64 = 4.0;
+const CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES: f64 = 5.0;
 const CONTACT_BLOB_PROMOTE_MIN_SPREAD: f64 = 8.0;
 const CONTACT_BLOB_PROMOTE_FUZZY_MIN_SPREAD: f64 = 7.5;
 const CONTACT_BLOB_PROMOTE_FUZZY_MIN_MATCHES: usize = 6;
@@ -654,6 +655,7 @@ fn contact_blob_corroboration_candidate(edge: &MosaicEdge) -> bool {
         && edge.inliers >= CONTACT_BLOB_PROMOTE_MIN_INLIERS
         && edge.average_hamming <= CONTACT_BLOB_PROMOTE_MAX_HAMMING
         && edge.residual_rms <= CONTACT_BLOB_PROMOTE_MAX_RESIDUAL
+        && edge.orientation_rms_degrees <= CONTACT_BLOB_PROMOTE_MAX_ORIENTATION_RMS_DEGREES
         && edge.inlier_spread >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_SPREAD
         && edge.geometry_score >= CONTACT_BLOB_PROMOTE_FUZZY_MIN_GEOMETRY
 }

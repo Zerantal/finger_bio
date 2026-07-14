@@ -4,9 +4,10 @@ pub(in crate::mosaic) fn write_baseline_compare_outputs(
     output: &Path,
     arguments: &MosaicBaselineCompareArgs,
     rows: &[BenchmarkComparisonRow],
+    aggregate_failures: &[String],
 ) -> AppResult<()> {
     write_baseline_compare_csv(output, rows)?;
-    write_baseline_compare_report(output, arguments, rows)?;
+    write_baseline_compare_report(output, arguments, rows, aggregate_failures)?;
     Ok(())
 }
 
@@ -64,6 +65,7 @@ fn write_baseline_compare_report(
     output: &Path,
     arguments: &MosaicBaselineCompareArgs,
     rows: &[BenchmarkComparisonRow],
+    aggregate_failures: &[String],
 ) -> AppResult<()> {
     let failures = rows.iter().filter(|row| !row.failures.is_empty()).count();
     let matched = rows.iter().filter(|row| row.status == "matched").count();
@@ -80,7 +82,7 @@ fn write_baseline_compare_report(
         .filter(|row| row.graph_signature_changed)
         .count();
     let mut report = format!(
-        "Mosaic benchmark baseline comparison\n====================================\n\nbaseline: {}\ncurrent: {}\nrows: {}\nmatched: {}\nmissing_current: {}\nnew_current: {}\ngraph_signature_changed: {}\nfailed_rows: {}\n\nthresholds:\n- max_bad_accepted_edge_increase: {}\n- max_edge_precision_drop: {:.4}\n- max_edge_recall_drop: {:.4}\n- max_recoverable_component_recall_drop: {:.4}\n- max_reconstruction_iou_drop: {:.4}\n- max_qualified_patch_recall_drop: {:.4}\n- fail_on_graph_signature_change: {}\n- allow_missing_runs: {}\n- allow_new_runs: {}\n{}\noutputs:\n- mosaic-baseline-comparison.csv\n- mosaic-baseline-comparison-report.txt\n",
+        "Mosaic benchmark baseline comparison\n====================================\n\nbaseline: {}\ncurrent: {}\nrows: {}\nmatched: {}\nmissing_current: {}\nnew_current: {}\ngraph_signature_changed: {}\nfailed_rows: {}\nfailed_aggregate_gates: {}\n\nthresholds:\n- max_bad_accepted_edge_increase: {}\n- max_edge_precision_drop: {:.4}\n- max_edge_recall_drop: {:.4}\n- max_recoverable_component_recall_drop: {:.4}\n- max_reconstruction_iou_drop: {:.4}\n- max_qualified_patch_recall_drop: {:.4}\n- fail_on_graph_signature_change: {}\n- allow_missing_runs: {}\n- allow_new_runs: {}\n{}\noutputs:\n- mosaic-baseline-comparison.csv\n- mosaic-baseline-comparison-report.txt\n",
         arguments.baseline.display(),
         arguments.current.display(),
         rows.len(),
@@ -89,6 +91,7 @@ fn write_baseline_compare_report(
         new,
         graph_changed,
         failures,
+        aggregate_failures.len(),
         arguments.max_bad_accepted_edge_increase,
         arguments.max_edge_precision_drop,
         arguments.max_edge_recall_drop,
@@ -100,6 +103,12 @@ fn write_baseline_compare_report(
         yes_no(arguments.allow_new_runs),
         program_arguments_report(),
     );
+    if !aggregate_failures.is_empty() {
+        report.push_str("\naggregate_failures:\n");
+        for failure in aggregate_failures {
+            report.push_str(&format!("- {failure}\n"));
+        }
+    }
     if failures > 0 {
         report.push_str("\nfailed_rows:\n");
         for row in rows.iter().filter(|row| !row.failures.is_empty()) {

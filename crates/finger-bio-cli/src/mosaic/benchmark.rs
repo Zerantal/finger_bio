@@ -141,17 +141,26 @@ pub fn run_baseline_compare_command(arguments: &MosaicBaselineCompareArgs) -> Ap
     fs::create_dir_all(&arguments.output_dir)?;
     let baseline = read_benchmark_summary(&arguments.baseline)?;
     let current = read_benchmark_summary(&arguments.current)?;
+    let aggregate_failures =
+        aggregate_benchmark_comparison_failures(arguments, &baseline, &current);
     let comparisons = compare_benchmark_summaries(arguments, &baseline, &current);
-    write_baseline_compare_outputs(&arguments.output_dir, arguments, &comparisons)?;
+    write_baseline_compare_outputs(
+        &arguments.output_dir,
+        arguments,
+        &comparisons,
+        &aggregate_failures,
+    )?;
     let failures = comparisons
         .iter()
         .filter(|comparison| !comparison.failures.is_empty())
         .count();
+    let total_failures = failures + aggregate_failures.len();
     println!(
-        "compared {} baseline run(s) with {} current run(s): {} failed",
+        "compared {} baseline run(s) with {} current run(s): {} row(s) failed, {} aggregate gate(s) failed",
         baseline.len(),
         current.len(),
-        failures
+        failures,
+        aggregate_failures.len()
     );
     println!(
         "wrote {}",
@@ -160,8 +169,8 @@ pub fn run_baseline_compare_command(arguments: &MosaicBaselineCompareArgs) -> Ap
             .join("mosaic-baseline-comparison.csv")
             .display()
     );
-    if failures > 0 {
-        return Err(format!("{failures} benchmark comparison row(s) failed").into());
+    if total_failures > 0 {
+        return Err(format!("{total_failures} benchmark comparison gate(s) failed").into());
     }
     Ok(())
 }
@@ -583,6 +592,20 @@ fn compare_benchmark_summaries(
     }
     keys.sort();
     keys.dedup();
+    keys.into_iter()
+        .map(|key| {
+            let baseline_record = baseline_by_key.get(&key).cloned();
+            let current_record = current_by_key.get(&key).cloned();
+            compare_benchmark_record_pair(arguments, key, baseline_record, current_record)
+        })
+        .collect()
+}
+
+fn aggregate_benchmark_comparison_failures(
+    arguments: &MosaicBaselineCompareArgs,
+    baseline: &[BenchmarkSummaryRecord],
+    current: &[BenchmarkSummaryRecord],
+) -> Vec<String> {
     let baseline_bad_total = baseline
         .iter()
         .map(|record| record.bad_accepted_edges)
@@ -592,19 +615,14 @@ fn compare_benchmark_summaries(
         .map(|record| record.bad_accepted_edges)
         .sum::<isize>();
     let aggregate_bad_delta = current_bad_total - baseline_bad_total;
-    keys.into_iter()
-        .map(|key| {
-            let baseline_record = baseline_by_key.get(&key).cloned();
-            let current_record = current_by_key.get(&key).cloned();
-            compare_benchmark_record_pair(
-                arguments,
-                key,
-                baseline_record,
-                current_record,
-                aggregate_bad_delta,
-            )
-        })
-        .collect()
+    if aggregate_bad_delta > arguments.max_bad_accepted_edge_increase {
+        vec![format!(
+            "aggregate bad accepted edge increase {aggregate_bad_delta} exceeds allowed {}",
+            arguments.max_bad_accepted_edge_increase
+        )]
+    } else {
+        Vec::new()
+    }
 }
 
 fn compare_benchmark_record_pair(
@@ -612,7 +630,6 @@ fn compare_benchmark_record_pair(
     key: String,
     baseline: Option<BenchmarkSummaryRecord>,
     current: Option<BenchmarkSummaryRecord>,
-    aggregate_bad_delta: isize,
 ) -> BenchmarkComparisonRow {
     let mut failures = Vec::new();
     let mut status = "matched".to_owned();
@@ -626,12 +643,6 @@ fn compare_benchmark_record_pair(
         graph_signature_changed,
     ) = if let (Some(baseline), Some(current)) = (&baseline, &current) {
         let graph_signature_changed = baseline.graph_signature != current.graph_signature;
-        if aggregate_bad_delta > arguments.max_bad_accepted_edge_increase {
-            failures.push(format!(
-                "aggregate bad accepted edge increase {aggregate_bad_delta} exceeds allowed {}",
-                arguments.max_bad_accepted_edge_increase
-            ));
-        }
         let bad_delta = current.bad_accepted_edges - baseline.bad_accepted_edges;
         if bad_delta > arguments.max_bad_accepted_edge_increase {
             failures.push(format!(
