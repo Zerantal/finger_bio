@@ -48,9 +48,11 @@ pub(super) fn write_frame_feature_visualizations(
         gallery_tile_from_gray("Topology binary", &frame.topology_binary),
         gallery_tile_from_gray("Topology binary cleaned", &frame.topology_binary_cleaned),
         gallery_tile_from_gray("Topology uncertainty", &frame.topology_uncertainty),
-        gallery_tile_from_gray(
-            "Raw topology skeleton native",
-            &frame.topology_raw_skeleton_high_res,
+        gallery_tile_from_rgb(
+            "Topology skeleton",
+            frame.topology_raw_skeleton_high_res.width(),
+            frame.topology_raw_skeleton_high_res.height(),
+            topology_skeleton_rgb(frame),
         ),
         gallery_tile_from_rgb(
             "Topology evidence",
@@ -81,17 +83,6 @@ pub(super) fn write_frame_feature_visualizations(
                 LegendEntry::new(BIFURCATION, "bifurcation anchor + arms"),
                 LegendEntry::new(ENDING, "ending anchor + direction"),
                 LegendEntry::new(GAP, "hard-ridge descriptor sample axis"),
-            ],
-        ),
-        native_skeleton_overlay_tile(
-            "Effective adjacency graph",
-            frame,
-            SKELETON_MUTED,
-            effective_adjacency_annotations(frame),
-            vec![
-                LegendEntry::new(ADJACENCY_ORTHOGONAL, "orthogonal kept edge"),
-                LegendEntry::new(ADJACENCY_DIAGONAL, "diagonal kept edge"),
-                LegendEntry::new(SKELETON_MUTED, "skeleton pixel"),
             ],
         ),
         native_skeleton_overlay_tile(
@@ -320,7 +311,6 @@ fn scale_annotations(
     scale_x: f64,
     scale_y: f64,
 ) -> Vec<GalleryAnnotation> {
-    let scale_radius = (scale_x + scale_y) * 0.5;
     annotations
         .into_iter()
         .map(|annotation| match annotation {
@@ -334,7 +324,7 @@ fn scale_annotations(
                 x: x * scale_x,
                 y: y * scale_y,
                 color,
-                radius: radius * scale_radius,
+                radius,
                 width,
             },
             GalleryAnnotation::Line {
@@ -376,7 +366,7 @@ fn scale_annotations(
             } => GalleryAnnotation::Circle {
                 x: x * scale_x,
                 y: y * scale_y,
-                radius: radius * scale_radius,
+                radius,
                 color,
                 width,
             },
@@ -388,7 +378,7 @@ fn scale_annotations(
             } => GalleryAnnotation::FilledCircle {
                 x: x * scale_x,
                 y: y * scale_y,
-                radius: radius * scale_radius,
+                radius,
                 color,
             },
         })
@@ -411,4 +401,28 @@ fn topology_evidence_rgb(hard_ridge: &GrayImage, uncertainty: &GrayImage) -> Vec
             [value, value, value]
         })
         .collect()
+}
+
+fn topology_skeleton_rgb(frame: &FrameInput) -> Vec<u8> {
+    let width = frame.topology_raw_skeleton_high_res.width();
+    let height = frame.topology_raw_skeleton_high_res.height();
+    let mut pixels = vec![0; width * height * 3];
+    for &(from, to) in &frame.topology_effective_adjacency_edges_high_res {
+        let from_x = (from % width) as f64;
+        let from_y = (from / width) as f64;
+        let to_x = (to % width) as f64;
+        let to_y = (to / width) as f64;
+        draw_rgb_line_fine(
+            &mut pixels,
+            width,
+            height,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            1,
+            [255, 255, 255],
+        );
+    }
+    pixels
 }

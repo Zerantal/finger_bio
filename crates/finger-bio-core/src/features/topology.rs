@@ -78,6 +78,11 @@ pub(super) fn extract_ridge_topology_with_orientation(
     let hard_junction_skeleton = skeleton.clone();
     let effective_adjacency_edges =
         effective_adjacency_edges_from_skeleton(&skeleton, width, height);
+    let effective_adjacency_edges_high_res = effective_adjacency_edges_from_skeleton(
+        &scaled_skeleton.high_res_skeleton,
+        scaled_skeleton.high_res_width,
+        scaled_skeleton.high_res_height,
+    );
     let ridge_map = ridge_map_from_scaled_skeleton(
         &scaled_skeleton.high_res_skeleton,
         &hard_ridge_cleaned,
@@ -135,6 +140,7 @@ pub(super) fn extract_ridge_topology_with_orientation(
         ),
         skeleton: boolean_image(width, height, &skeleton),
         effective_adjacency_edges,
+        effective_adjacency_edges_high_res,
         ridge_map,
         junction_candidates,
         junction_rejections,

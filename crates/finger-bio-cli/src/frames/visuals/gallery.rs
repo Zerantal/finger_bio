@@ -151,24 +151,15 @@ pub(in crate::frames) fn write_frame_gallery_assets(
     tiles: &[GalleryTile],
 ) -> AppResult<FrameGallery> {
     const SCALE: usize = 4;
-    const RAW_TOPOLOGY_SKELETON_NATIVE_CAPTION: &str = "Raw topology skeleton native";
 
     let frame_dir = output.join(name);
     fs::create_dir_all(&frame_dir)?;
     let mut assets = Vec::with_capacity(tiles.len());
     for tile in tiles {
         let file_name = format!("{}.png", gallery_tile_slug(tile.caption));
-        if tile.caption == RAW_TOPOLOGY_SKELETON_NATIVE_CAPTION {
-            save_rgb_png(
-                &frame_dir.join(&file_name),
-                tile.width,
-                tile.height,
-                &tile.pixels,
-            )?;
-        } else {
-            let (width, height, pixels) = render_gallery_tile(tile, SCALE);
-            save_rgb_png(&frame_dir.join(&file_name), width, height, &pixels)?;
-        }
+        let scale = gallery_tile_render_scale(tile.caption, SCALE);
+        let (width, height, pixels) = render_gallery_tile(tile, scale);
+        save_rgb_png(&frame_dir.join(&file_name), width, height, &pixels)?;
         assets.push(GalleryAsset {
             caption: tile.caption,
             relative_path: format!("{name}/{file_name}"),
@@ -181,6 +172,17 @@ pub(in crate::frames) fn write_frame_gallery_assets(
         flow_relative_path,
         assets,
     })
+}
+
+fn gallery_tile_render_scale(caption: &str, default_scale: usize) -> usize {
+    match caption {
+        "Topology skeleton"
+        | "Ridge course vectors"
+        | "Legacy skeleton overlay"
+        | "RidgeMap skeleton overlay"
+        | "RidgeMap graph" => 1,
+        _ => default_scale,
+    }
 }
 
 pub(in crate::frames) fn render_gallery_tile(

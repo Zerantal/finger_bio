@@ -172,7 +172,7 @@ fn flow_node_specs() -> Vec<FlowNodeSpec> {
         },
         FlowNodeSpec {
             id: "skeleton",
-            caption: "Skeleton overlay",
+            caption: "Topology skeleton",
             x: 944,
             y: 220,
         },

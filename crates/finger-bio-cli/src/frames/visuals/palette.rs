@@ -36,9 +36,6 @@ pub(super) const RIDGEMAP_BOUNDARY_EXIT: Rgb = [168, 85, 247];
 pub(super) const RIDGEMAP_INTERPOLATION_ANCHOR: Rgb = CANDIDATE;
 pub(super) const RIDGEMAP_PROJECTION_ANCHOR: Rgb = [255, 255, 255];
 
-pub(super) const ADJACENCY_ORTHOGONAL: Rgb = ENDING;
-pub(super) const ADJACENCY_DIAGONAL: Rgb = CANDIDATE;
-
 pub(super) const CONTACT_BLOB: Rgb = BIFURCATION;
 pub(super) const CONTACT_SELECTED: Rgb = [0, 0, 0];
 pub(super) const CONTACT_UNSELECTED: Rgb = [255, 255, 255];

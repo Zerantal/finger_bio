@@ -28,7 +28,7 @@ pub(super) struct FrameInput {
     pub(super) topology_uncertainty: GrayImage,
     pub(super) topology_raw_skeleton_high_res: GrayImage,
     pub(super) topology_skeleton: GrayImage,
-    pub(super) topology_effective_adjacency_edges: Vec<(usize, usize)>,
+    pub(super) topology_effective_adjacency_edges_high_res: Vec<(usize, usize)>,
     pub(super) topology_ridge_map: RidgeMap,
     pub(super) topology_junction_candidates: Vec<RidgeTopologyEvent>,
     pub(super) topology_junction_rejections: Vec<TopologyJunctionRejection>,
@@ -130,7 +130,8 @@ pub(super) fn load_frames(
                 topology_uncertainty: extraction.topology_uncertainty,
                 topology_raw_skeleton_high_res: extraction.topology_raw_skeleton_high_res,
                 topology_skeleton: extraction.topology_skeleton,
-                topology_effective_adjacency_edges: extraction.topology_effective_adjacency_edges,
+                topology_effective_adjacency_edges_high_res: extraction
+                    .topology_effective_adjacency_edges_high_res,
                 topology_ridge_map: extraction.topology_ridge_map,
                 topology_junction_candidates: extraction.topology_junction_candidates,
                 topology_junction_rejections: extraction.topology_junction_rejections,

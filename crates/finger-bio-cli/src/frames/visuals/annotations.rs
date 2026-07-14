@@ -380,7 +380,7 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                 annotations.push(GalleryAnnotation::FilledCircle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 1.25,
+                    radius: 2.0,
                     color,
                 });
             }
@@ -390,21 +390,21 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                     y: node.position.y,
                     radius: 0.9,
                     color,
-                    width: 1,
+                    width: 2,
                 });
                 annotations.push(GalleryAnnotation::Cross {
                     x: node.position.x,
                     y: node.position.y,
                     color,
                     radius: 1.0,
-                    width: 1,
+                    width: 2,
                 });
             }
             RidgeNodeKind::Endpoint => {
                 annotations.push(GalleryAnnotation::FilledCircle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 1.6,
+                    radius: 2.0,
                     color,
                 });
             }
@@ -412,7 +412,7 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                 annotations.push(GalleryAnnotation::Circle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 1.8,
+                    radius: 2.0,
                     color,
                     width: 1,
                 });
@@ -436,32 +436,6 @@ fn ridge_map_node_arm_tangents(
         .collect::<Vec<_>>();
     arms.sort_by(|left, right| left.direction.total_cmp(&right.direction));
     arms
-}
-
-pub(super) fn effective_adjacency_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
-    frame
-        .topology_effective_adjacency_edges
-        .iter()
-        .map(|(from, to)| {
-            let from_x = (*from % frame.raw.width()) as f64;
-            let from_y = (*from / frame.raw.width()) as f64;
-            let to_x = (*to % frame.raw.width()) as f64;
-            let to_y = (*to / frame.raw.width()) as f64;
-            let diagonal = from_x != to_x && from_y != to_y;
-            GalleryAnnotation::Line {
-                x0: from_x,
-                y0: from_y,
-                x1: to_x,
-                y1: to_y,
-                color: if diagonal {
-                    ADJACENCY_DIAGONAL
-                } else {
-                    ADJACENCY_ORTHOGONAL
-                },
-                width: if diagonal { 2 } else { 1 },
-            }
-        })
-        .collect()
 }
 
 fn ridge_map_node_is_boundary_artifact(frame: &FrameInput, node_id: RidgeNodeId) -> bool {

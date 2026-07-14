@@ -167,6 +167,7 @@ pub fn extract_features(
         topology_raw_skeleton_high_res: topology.raw_skeleton_high_res,
         topology_skeleton: topology.skeleton,
         topology_effective_adjacency_edges: topology.effective_adjacency_edges,
+        topology_effective_adjacency_edges_high_res: topology.effective_adjacency_edges_high_res,
         topology_ridge_map: topology.ridge_map,
         topology_junction_candidates: topology.junction_candidates,
         topology_junction_rejections: topology.junction_rejections,
