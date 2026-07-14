@@ -88,7 +88,7 @@ fn contact_blob_annotations(mask: &[bool], width: usize, height: usize) -> Vec<G
             if blob.area < CONTACT_BLOB_MIN_AREA {
                 continue;
             }
-            annotations.push(GalleryAnnotation::Circle {
+            annotations.push(GalleryAnnotation::ScaledCircle {
                 x: blob.centroid_x,
                 y: blob.centroid_y,
                 radius: blob_radius(blob.area),

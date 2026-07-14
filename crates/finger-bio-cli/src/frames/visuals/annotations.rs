@@ -1,5 +1,12 @@
 use super::*;
 
+const ANNOTATION_LINE_WIDTH: usize = 2;
+const ANNOTATION_ARROW_WIDTH: usize = ANNOTATION_LINE_WIDTH;
+const ANNOTATION_CIRCLE_WIDTH: usize = ANNOTATION_LINE_WIDTH;
+const ANNOTATION_CROSS_WIDTH: usize = ANNOTATION_LINE_WIDTH;
+const ANNOTATION_CIRCLE_RADIUS: f64 = 2.0;
+const ANNOTATION_CROSS_RADIUS: f64 = 2.0;
+
 pub(super) fn feature_annotations(features: &[Feature]) -> Vec<GalleryAnnotation> {
     features
         .iter()
@@ -7,8 +14,8 @@ pub(super) fn feature_annotations(features: &[Feature]) -> Vec<GalleryAnnotation
             x: feature.x as f64,
             y: feature.y as f64,
             color: KEYPOINT,
-            radius: 1.25,
-            width: 2,
+            radius: ANNOTATION_CROSS_RADIUS,
+            width: ANNOTATION_CROSS_WIDTH,
         })
         .collect()
 }
@@ -26,9 +33,9 @@ pub(super) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<G
                 annotations.push(GalleryAnnotation::Circle {
                     x: endpoint.x,
                     y: endpoint.y,
-                    radius: 0.75,
+                    radius: ANNOTATION_CIRCLE_RADIUS,
                     color,
-                    width: 1,
+                    width: ANNOTATION_CIRCLE_WIDTH,
                 });
             }
             RidgeEndpointClass::Ordinary | RidgeEndpointClass::UncertaintyTruncated => {
@@ -36,8 +43,8 @@ pub(super) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<G
                     x: endpoint.x,
                     y: endpoint.y,
                     color,
-                    radius: 1.5,
-                    width: 2,
+                    radius: ANNOTATION_CROSS_RADIUS,
+                    width: ANNOTATION_CROSS_WIDTH,
                 });
             }
         }
@@ -47,7 +54,7 @@ pub(super) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<G
             x1: endpoint.x + endpoint.outward_direction.cos() * 10.0,
             y1: endpoint.y + endpoint.outward_direction.sin() * 10.0,
             color,
-            width: 3,
+            width: ANNOTATION_ARROW_WIDTH,
         });
     }
     annotations
@@ -69,7 +76,7 @@ pub(super) fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<Gallery
                 x1: other_x,
                 y1: other_y,
                 color,
-                width: 2,
+                width: ANNOTATION_LINE_WIDTH,
             });
         }
         for direction in &event.directions {
@@ -79,16 +86,12 @@ pub(super) fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<Gallery
                 x1: event.x + direction.cos() * topology_direction_length(event.kind),
                 y1: event.y + direction.sin() * topology_direction_length(event.kind),
                 color,
-                width: 3,
+                width: ANNOTATION_ARROW_WIDTH,
             });
         }
-        annotations.push(GalleryAnnotation::Cross {
-            x: event.x,
-            y: event.y,
-            color,
-            radius: 2.0,
-            width: 2,
-        });
+        annotations.push(topology_event_center_annotation(
+            event.kind, event.x, event.y, color,
+        ));
     }
     annotations
 }
@@ -107,7 +110,7 @@ pub(super) fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<Gal
                 x1: other_x,
                 y1: other_y,
                 color,
-                width: 2,
+                width: ANNOTATION_LINE_WIDTH,
             });
         }
         for direction in &event.directions {
@@ -117,16 +120,12 @@ pub(super) fn soft_topology_annotations(events: &[SoftTopologyEvent]) -> Vec<Gal
                 x1: event.x + direction.cos() * soft_topology_direction_length(event.kind),
                 y1: event.y + direction.sin() * soft_topology_direction_length(event.kind),
                 color,
-                width: 3,
+                width: ANNOTATION_ARROW_WIDTH,
             });
         }
-        annotations.push(GalleryAnnotation::Cross {
-            x: event.x,
-            y: event.y,
-            color,
-            radius: 2.0,
-            width: 2,
-        });
+        annotations.push(soft_topology_event_center_annotation(
+            event.kind, event.x, event.y, color,
+        ));
     }
     annotations
 }
@@ -138,12 +137,11 @@ pub(super) fn topology_candidate_annotations(
 ) -> Vec<GalleryAnnotation> {
     let mut annotations = Vec::new();
     for event in candidates {
-        annotations.push(GalleryAnnotation::Cross {
+        annotations.push(GalleryAnnotation::FilledCircle {
             x: event.x,
             y: event.y,
+            radius: ANNOTATION_CIRCLE_RADIUS,
             color: CANDIDATE,
-            radius: 3.0,
-            width: 2,
         });
         for direction in &event.directions {
             annotations.push(GalleryAnnotation::Arrow {
@@ -152,17 +150,16 @@ pub(super) fn topology_candidate_annotations(
                 x1: event.x + direction.cos() * 10.0,
                 y1: event.y + direction.sin() * 10.0,
                 color: CANDIDATE,
-                width: 2,
+                width: ANNOTATION_ARROW_WIDTH,
             });
         }
     }
     for rejection in rejections {
-        annotations.push(GalleryAnnotation::Cross {
+        annotations.push(GalleryAnnotation::FilledCircle {
             x: rejection.x,
             y: rejection.y,
+            radius: ANNOTATION_CIRCLE_RADIUS,
             color: REJECTED,
-            radius: 2.5,
-            width: 2,
         });
         for direction in &rejection.sustained_branch_directions {
             annotations.push(GalleryAnnotation::Arrow {
@@ -171,7 +168,7 @@ pub(super) fn topology_candidate_annotations(
                 x1: rejection.x + direction.cos() * 10.0,
                 y1: rejection.y + direction.sin() * 10.0,
                 color: REJECTED,
-                width: 2,
+                width: ANNOTATION_ARROW_WIDTH,
             });
         }
     }
@@ -189,18 +186,62 @@ pub(super) fn topology_candidate_annotations(
                 x1: event.x + direction.cos() * topology_direction_length(event.kind),
                 y1: event.y + direction.sin() * topology_direction_length(event.kind),
                 color,
-                width: 3,
+                width: ANNOTATION_ARROW_WIDTH,
             });
         }
-        annotations.push(GalleryAnnotation::Cross {
-            x: event.x,
-            y: event.y,
-            color,
-            radius: 2.0,
-            width: 2,
-        });
+        annotations.push(topology_event_center_annotation(
+            event.kind, event.x, event.y, color,
+        ));
     }
     annotations
+}
+
+fn topology_event_center_annotation(
+    kind: RidgeTopologyKind,
+    x: f64,
+    y: f64,
+    color: [u8; 3],
+) -> GalleryAnnotation {
+    match kind {
+        RidgeTopologyKind::Bifurcation | RidgeTopologyKind::Spur => {
+            GalleryAnnotation::FilledCircle {
+                x,
+                y,
+                radius: ANNOTATION_CIRCLE_RADIUS,
+                color,
+            }
+        }
+        RidgeTopologyKind::Ending | RidgeTopologyKind::Gap => GalleryAnnotation::Cross {
+            x,
+            y,
+            color,
+            radius: ANNOTATION_CROSS_RADIUS,
+            width: ANNOTATION_CROSS_WIDTH,
+        },
+    }
+}
+
+fn soft_topology_event_center_annotation(
+    kind: SoftTopologyKind,
+    x: f64,
+    y: f64,
+    color: [u8; 3],
+) -> GalleryAnnotation {
+    match kind {
+        SoftTopologyKind::Junction => GalleryAnnotation::FilledCircle {
+            x,
+            y,
+            radius: ANNOTATION_CIRCLE_RADIUS,
+            color,
+        },
+        SoftTopologyKind::Continuation => GalleryAnnotation::Cross {
+            x,
+            y,
+            color,
+            radius: ANNOTATION_CROSS_RADIUS,
+            width: ANNOTATION_CROSS_WIDTH,
+        },
+    }
 }
 
 fn topology_direction_length(kind: RidgeTopologyKind) -> f64 {
@@ -241,7 +282,7 @@ pub(super) fn topology_orientation_field_annotations(
                 x1: x as f64 + angle.cos() * half_length,
                 y1: y as f64 + angle.sin() * half_length,
                 color: ENDING,
-                width: 2,
+                width: ANNOTATION_LINE_WIDTH,
             });
         }
     }
@@ -259,12 +300,20 @@ pub(super) fn topology_anchor_descriptor_annotations(
             TopologyAnchorKind::Ending => ENDING,
             TopologyAnchorKind::Bifurcation => BIFURCATION,
         };
-        annotations.push(GalleryAnnotation::Cross {
-            x: descriptor.x,
-            y: descriptor.y,
-            color: anchor_color,
-            radius: 2.5,
-            width: 3,
+        annotations.push(match descriptor.kind {
+            TopologyAnchorKind::Bifurcation => GalleryAnnotation::FilledCircle {
+                x: descriptor.x,
+                y: descriptor.y,
+                radius: ANNOTATION_CIRCLE_RADIUS,
+                color: anchor_color,
+            },
+            TopologyAnchorKind::Ending => GalleryAnnotation::Cross {
+                x: descriptor.x,
+                y: descriptor.y,
+                color: anchor_color,
+                radius: ANNOTATION_CROSS_RADIUS,
+                width: ANNOTATION_CROSS_WIDTH,
+            },
         });
         for direction in &descriptor.branch_directions {
             annotations.push(GalleryAnnotation::Arrow {
@@ -273,7 +322,7 @@ pub(super) fn topology_anchor_descriptor_annotations(
                 x1: descriptor.x + direction.cos() * 12.0,
                 y1: descriptor.y + direction.sin() * 12.0,
                 color: anchor_color,
-                width: 3,
+                width: ANNOTATION_ARROW_WIDTH,
             });
         }
         for cell in &descriptor.cells {
@@ -285,8 +334,8 @@ pub(super) fn topology_anchor_descriptor_annotations(
                 x: sample_x,
                 y: sample_y,
                 color: GAP,
-                radius: 0.8,
-                width: 1,
+                radius: ANNOTATION_CROSS_RADIUS,
+                width: ANNOTATION_CROSS_WIDTH,
             });
             let angle = descriptor.reference_direction + cell.relative_orientation;
             annotations.push(GalleryAnnotation::Line {
@@ -295,7 +344,7 @@ pub(super) fn topology_anchor_descriptor_annotations(
                 x1: sample_x + angle.cos() * 3.0,
                 y1: sample_y + angle.sin() * 3.0,
                 color: GAP,
-                width: 2,
+                width: ANNOTATION_LINE_WIDTH,
             });
         }
     }
@@ -312,14 +361,14 @@ pub(super) fn ridge_course_vector_annotations(frame: &FrameInput) -> Vec<Gallery
             x1: sample.x + sample.angle.cos() * half_length,
             y1: sample.y + sample.angle.sin() * half_length,
             color: RIDGE_COURSE,
-            width: 2,
+            width: ANNOTATION_LINE_WIDTH,
         });
         annotations.push(GalleryAnnotation::Cross {
             x: sample.x,
             y: sample.y,
             color: RIDGE_SAMPLE,
-            radius: 2.0,
-            width: 1,
+            radius: ANNOTATION_CROSS_RADIUS,
+            width: ANNOTATION_CROSS_WIDTH,
         });
     }
     annotations
@@ -340,9 +389,9 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                 y1: segment[1].y,
                 color,
                 width: if segment_is_inferred(course, segment_index) {
-                    3
+                    ANNOTATION_LINE_WIDTH
                 } else {
-                    2
+                    ANNOTATION_LINE_WIDTH
                 },
             });
         }
@@ -364,7 +413,7 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                             x1: node.position.x + arm.direction.cos() * 4.0,
                             y1: node.position.y + arm.direction.sin() * 4.0,
                             color,
-                            width: 2,
+                            width: ANNOTATION_LINE_WIDTH,
                         });
                     } else {
                         annotations.push(GalleryAnnotation::Arrow {
@@ -373,14 +422,14 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                             x1: node.position.x + arm.direction.cos() * 8.0,
                             y1: node.position.y + arm.direction.sin() * 8.0,
                             color,
-                            width: 2,
+                            width: ANNOTATION_ARROW_WIDTH,
                         });
                     }
                 }
                 annotations.push(GalleryAnnotation::FilledCircle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 2.0,
+                    radius: ANNOTATION_CIRCLE_RADIUS,
                     color,
                 });
             }
@@ -388,23 +437,23 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                 annotations.push(GalleryAnnotation::Circle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 0.9,
+                    radius: ANNOTATION_CIRCLE_RADIUS,
                     color,
-                    width: 2,
+                    width: ANNOTATION_CIRCLE_WIDTH,
                 });
                 annotations.push(GalleryAnnotation::Cross {
                     x: node.position.x,
                     y: node.position.y,
                     color,
-                    radius: 1.0,
-                    width: 2,
+                    radius: ANNOTATION_CROSS_RADIUS,
+                    width: ANNOTATION_CROSS_WIDTH,
                 });
             }
             RidgeNodeKind::Endpoint => {
                 annotations.push(GalleryAnnotation::FilledCircle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 2.0,
+                    radius: ANNOTATION_CIRCLE_RADIUS,
                     color,
                 });
             }
@@ -412,9 +461,9 @@ pub(super) fn ridge_map_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation
                 annotations.push(GalleryAnnotation::Circle {
                     x: node.position.x,
                     y: node.position.y,
-                    radius: 2.0,
+                    radius: ANNOTATION_CIRCLE_RADIUS,
                     color,
-                    width: 1,
+                    width: ANNOTATION_CIRCLE_WIDTH,
                 });
             }
         }

@@ -68,7 +68,7 @@ pub(in crate::frames) fn write_descriptor_flow_markdown(
 
 fn gallery_table_cell(frame_name: &str, asset: &GalleryAsset) -> String {
     let mut cell = format!(
-        "<img src=\"{}\" alt=\"{}: {}\" /><br><strong>{}</strong>",
+        "<img src=\"{}\" alt=\"{}: {}\" width=\"512\" /><br><strong>{}</strong>",
         markdown_escape_attr(&asset.relative_path),
         markdown_escape_attr(frame_name),
         markdown_escape_attr(asset.caption),

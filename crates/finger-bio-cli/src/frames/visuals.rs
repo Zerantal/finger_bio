@@ -348,6 +348,19 @@ fn scale_annotations(
                 color,
                 width,
             },
+            GalleryAnnotation::ScaledCircle {
+                x,
+                y,
+                radius,
+                color,
+                width,
+            } => GalleryAnnotation::ScaledCircle {
+                x: x * scale_x,
+                y: y * scale_y,
+                radius: radius * (scale_x + scale_y) * 0.5,
+                color,
+                width,
+            },
             GalleryAnnotation::FilledCircle {
                 x,
                 y,
