@@ -179,7 +179,6 @@ fn gallery_tile_render_scale(caption: &str, default_scale: usize) -> usize {
         "Topology skeleton"
         | "Ridge course vectors"
         | "Legacy skeleton overlay"
-        | "RidgeMap skeleton overlay"
         | "RidgeMap graph" => 1,
         _ => default_scale,
     }

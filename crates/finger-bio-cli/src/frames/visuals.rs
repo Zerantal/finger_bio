@@ -214,18 +214,6 @@ fn ridgemap_topology_gallery_tiles(frame: &FrameInput) -> Vec<GalleryTile> {
             ],
         ),
         native_skeleton_overlay_tile(
-            "RidgeMap skeleton overlay",
-            frame,
-            SKELETON,
-            topology_annotations(&frame.ridgemap_topology),
-            vec![
-                LegendEntry::new(SKELETON, "skeleton"),
-                LegendEntry::new(ENDING, "ending + direction"),
-                LegendEntry::new(BIFURCATION, "bifurcation arms"),
-                LegendEntry::new(GAP, "gap"),
-            ],
-        ),
-        native_skeleton_overlay_tile(
             "RidgeMap graph",
             frame,
             SKELETON_MUTED,
@@ -237,16 +225,6 @@ fn ridgemap_topology_gallery_tiles(frame: &FrameInput) -> Vec<GalleryTile> {
                 LegendEntry::new(RIDGEMAP_SPUR, "spur junction"),
                 LegendEntry::new(RIDGEMAP_ENDPOINT, "endpoint node"),
                 LegendEntry::new(RIDGEMAP_BOUNDARY_EXIT, "boundary-exit arrow"),
-            ],
-        ),
-        gallery_tile_with_annotations(
-            "RidgeMap topology endpoints",
-            &frame.raw,
-            endpoint_annotations(&frame.ridgemap_endpoints),
-            vec![
-                LegendEntry::new(ENDPOINT_ORDINARY, "ordinary endpoint"),
-                LegendEntry::new(ENDPOINT_BORDER, "border endpoint"),
-                LegendEntry::new(ENDPOINT_UNCERTAIN, "uncertain endpoint"),
             ],
         ),
         gallery_tile_with_annotations(

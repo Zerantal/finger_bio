@@ -318,7 +318,7 @@ pub(super) fn ridge_course_vector_annotations(frame: &FrameInput) -> Vec<Gallery
             x: sample.x,
             y: sample.y,
             color: RIDGE_SAMPLE,
-            radius: 0.6,
+            radius: 2.0,
             width: 1,
         });
     }
