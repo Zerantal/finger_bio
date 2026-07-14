@@ -151,34 +151,29 @@ pub(in crate::frames) fn write_frame_gallery_assets(
     tiles: &[GalleryTile],
 ) -> AppResult<FrameGallery> {
     const SCALE: usize = 4;
-    const NATIVE_HIGH_RES_SKELETON_CAPTION: &str = "Raw topology skeleton high-res";
-    const NATIVE_HIGH_RES_SKELETON_FILE: &str = "raw-topology-skeleton-high-res-native.png";
+    const RAW_TOPOLOGY_SKELETON_NATIVE_CAPTION: &str = "Raw topology skeleton native";
 
     let frame_dir = output.join(name);
     fs::create_dir_all(&frame_dir)?;
-    let mut assets = Vec::with_capacity(tiles.len() + 1);
+    let mut assets = Vec::with_capacity(tiles.len());
     for tile in tiles {
         let file_name = format!("{}.png", gallery_tile_slug(tile.caption));
-        let (width, height, pixels) = render_gallery_tile(tile, SCALE);
-        save_rgb_png(&frame_dir.join(&file_name), width, height, &pixels)?;
+        if tile.caption == RAW_TOPOLOGY_SKELETON_NATIVE_CAPTION {
+            save_rgb_png(
+                &frame_dir.join(&file_name),
+                tile.width,
+                tile.height,
+                &tile.pixels,
+            )?;
+        } else {
+            let (width, height, pixels) = render_gallery_tile(tile, SCALE);
+            save_rgb_png(&frame_dir.join(&file_name), width, height, &pixels)?;
+        }
         assets.push(GalleryAsset {
             caption: tile.caption,
             relative_path: format!("{name}/{file_name}"),
             legend: tile.legend.clone(),
         });
-        if tile.caption == NATIVE_HIGH_RES_SKELETON_CAPTION {
-            save_rgb_png(
-                &frame_dir.join(NATIVE_HIGH_RES_SKELETON_FILE),
-                tile.width,
-                tile.height,
-                &tile.pixels,
-            )?;
-            assets.push(GalleryAsset {
-                caption: "Raw topology skeleton high-res native",
-                relative_path: format!("{name}/{NATIVE_HIGH_RES_SKELETON_FILE}"),
-                legend: tile.legend.clone(),
-            });
-        }
     }
     let flow_relative_path = write_frame_flow_png(output, name, tiles)?;
     Ok(FrameGallery {

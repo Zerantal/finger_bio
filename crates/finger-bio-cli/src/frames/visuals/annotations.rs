@@ -248,11 +248,11 @@ pub(super) fn topology_orientation_field_annotations(
     annotations
 }
 
-pub(super) fn topology_anchor_descriptor_annotations(frame: &FrameInput) -> Vec<GalleryAnnotation> {
-    let descriptors = frame_topology_anchor_descriptors(
-        std::slice::from_ref(frame),
-        TopologyFeatureSource::Legacy,
-    );
+pub(super) fn topology_anchor_descriptor_annotations(
+    frame: &FrameInput,
+    source: TopologyFeatureSource,
+) -> Vec<GalleryAnnotation> {
+    let descriptors = frame_topology_anchor_descriptors(std::slice::from_ref(frame), source);
     let mut annotations = Vec::new();
     for descriptor in &descriptors {
         let anchor_color = match descriptor.kind {

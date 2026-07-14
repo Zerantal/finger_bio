@@ -26,7 +26,6 @@ pub(super) struct FrameInput {
     pub(super) topology_binary: GrayImage,
     pub(super) topology_binary_cleaned: GrayImage,
     pub(super) topology_uncertainty: GrayImage,
-    pub(super) topology_raw_skeleton: GrayImage,
     pub(super) topology_raw_skeleton_high_res: GrayImage,
     pub(super) topology_skeleton: GrayImage,
     pub(super) topology_effective_adjacency_edges: Vec<(usize, usize)>,
@@ -129,7 +128,6 @@ pub(super) fn load_frames(
                 topology_binary: extraction.topology_binary,
                 topology_binary_cleaned: extraction.topology_binary_cleaned,
                 topology_uncertainty: extraction.topology_uncertainty,
-                topology_raw_skeleton: extraction.topology_raw_skeleton,
                 topology_raw_skeleton_high_res: extraction.topology_raw_skeleton_high_res,
                 topology_skeleton: extraction.topology_skeleton,
                 topology_effective_adjacency_edges: extraction.topology_effective_adjacency_edges,
@@ -159,6 +157,7 @@ pub(super) fn write_frame_patch_assets(
     preprocessed_dir: &Path,
     descriptor_dir: &Path,
     include_depth_band_visuals: bool,
+    topology_feature_source: super::TopologyFeatureSource,
 ) -> AppResult<()> {
     let mut galleries = Vec::with_capacity(frames.len());
     for (index, frame) in frames.iter().enumerate() {
@@ -179,6 +178,7 @@ pub(super) fn write_frame_patch_assets(
             &name,
             descriptor_dir,
             include_depth_band_visuals,
+            topology_feature_source,
         )?);
     }
     write_descriptor_index_markdown(descriptor_dir, &galleries)?;

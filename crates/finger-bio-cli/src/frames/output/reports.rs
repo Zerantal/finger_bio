@@ -295,7 +295,7 @@ pub(in crate::frames) fn write_frame_stitch_report(
         "- ridge-map-nodes.csv".to_owned(),
         "- ridge-map-courses.csv".to_owned(),
         "- descriptors/<patch>/topology-binary-cleaned.png".to_owned(),
-        "- descriptors/<patch>/raw-topology-skeleton.png".to_owned(),
+        "- descriptors/<patch>/raw-topology-skeleton-native.png".to_owned(),
         "- descriptors/<patch>/effective-adjacency-graph.png".to_owned(),
         "- descriptors/<patch>/ridgemap-graph.png".to_owned(),
     ]);

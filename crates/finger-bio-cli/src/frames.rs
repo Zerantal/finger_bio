@@ -503,6 +503,7 @@ fn write_frame_stitch(
         &preprocessed_dir,
         &descriptor_dir,
         depth_band_visuals,
+        topology_feature_source,
     )?;
     write_frame_patch_corpus(output_dir, frames)?;
     write_frame_patches_csv(output_dir, frames, &poses, &edges)?;
