@@ -2,7 +2,10 @@ use super::*;
 use crate::topology_common::{
     topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
 };
-use finger_bio_core::{EdgeEvidenceContext, EdgeEvidenceVector, topology_hypothesis_stats};
+use finger_bio_core::{
+    EdgeEvidenceContext, EdgeEvidenceVector, HAND_TUNED_EDGE_PROBABILITY_MODEL,
+    topology_hypothesis_stats,
+};
 
 pub(in crate::mosaic) fn write_patches_csv(
     output: &Path,
@@ -147,6 +150,7 @@ pub(in crate::mosaic) fn write_edges_csv(
         "contact_blob_refined_anchor_error",
         "contact_blob_refined_relative_error",
         "contact_blob_refined_orientation_error_deg",
+        "evidence_model",
         "evidence_inlier_quality",
         "evidence_hamming_quality",
         "evidence_residual_quality",
@@ -285,6 +289,7 @@ pub(in crate::mosaic) fn write_edges_csv(
             finite_or_blank(promotion_audit.refined_mean_anchor_error),
             finite_or_blank(promotion_audit.refined_mean_relative_error),
             finite_or_blank(promotion_audit.refined_mean_orientation_error_degrees),
+            HAND_TUNED_EDGE_PROBABILITY_MODEL.name.to_owned(),
             format!("{:.4}", evidence.inlier_quality),
             format!("{:.4}", evidence.hamming_quality),
             format!("{:.4}", evidence.residual_quality),

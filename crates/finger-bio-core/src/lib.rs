@@ -17,7 +17,10 @@ pub mod ridgemap_topology;
 pub mod topology_match;
 pub mod verification;
 
-pub use edge_evidence::{EdgeEvidenceContext, EdgeEvidenceScore, EdgeEvidenceVector};
+pub use edge_evidence::{
+    EdgeEvidenceContext, EdgeEvidenceScore, EdgeEvidenceVector, EdgeProbabilityModel,
+    HAND_TUNED_EDGE_PROBABILITY_MODEL,
+};
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
     ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,

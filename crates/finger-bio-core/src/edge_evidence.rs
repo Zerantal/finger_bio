@@ -61,6 +61,48 @@ pub struct EdgeEvidenceScore {
     pub heuristic_probability: f64,
 }
 
+/// Explicit hand-tuned coefficients for the diagnostic edge probability model.
+///
+/// These coefficients are deliberately centralized so an evaluation run can
+/// compare revisions of the model without changing extraction or acceptance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeProbabilityModel {
+    pub name: &'static str,
+    pub bias: f64,
+    pub inlier_weight: f64,
+    pub hamming_weight: f64,
+    pub residual_weight: f64,
+    pub geometry_weight: f64,
+    pub neighbor_weight: f64,
+    pub transform_weight: f64,
+    pub topology_weight: f64,
+    pub topology_anchor_weight: f64,
+    pub contact_blob_weight: f64,
+    pub cycle_weight: f64,
+    pub ambiguity_penalty_weight: f64,
+}
+
+/// Initial, deliberately conservative hand-tuned model.
+///
+/// It is an auditable starting point rather than a calibrated classifier. Its
+/// score must remain diagnostic-only until benchmark and capture ground truth
+/// have been used to fit and validate a replacement.
+pub const HAND_TUNED_EDGE_PROBABILITY_MODEL: EdgeProbabilityModel = EdgeProbabilityModel {
+    name: "hand-tuned-v1",
+    bias: -6.0,
+    inlier_weight: 3.2,
+    hamming_weight: 0.7,
+    residual_weight: 0.8,
+    geometry_weight: 1.3,
+    neighbor_weight: 0.75,
+    transform_weight: 0.8,
+    topology_weight: 1.5,
+    topology_anchor_weight: 1.5,
+    contact_blob_weight: 0.8,
+    cycle_weight: 1.0,
+    ambiguity_penalty_weight: 2.0,
+};
+
 impl EdgeEvidenceVector {
     /// Build a normalized vector from the existing pairwise measurement and
     /// transform-relative supporting evidence.
@@ -105,21 +147,29 @@ impl EdgeEvidenceVector {
         }
     }
 
-    /// Produce transparent heuristic log-odds contributions.
+    /// Score this vector with the default hand-tuned diagnostic model.
     #[must_use]
     pub fn score(self) -> EdgeEvidenceScore {
-        let bias = -6.0;
-        let inliers = 3.2 * self.inlier_quality;
-        let hamming = 0.7 * self.hamming_quality;
-        let residual = 0.8 * self.residual_quality;
-        let geometry = 1.3 * self.geometry_quality;
-        let neighbor = 0.75 * self.neighbor_quality;
-        let transform = 0.8 * self.transform_quality;
-        let topology = 1.5 * self.topology_support;
-        let topology_anchor = 1.5 * self.topology_anchor_support;
-        let contact_blob = 0.8 * self.contact_blob_support;
-        let cycle = 1.0 * self.cycle_support;
-        let ambiguity = -2.0 * self.ambiguity_penalty;
+        HAND_TUNED_EDGE_PROBABILITY_MODEL.score(self)
+    }
+}
+
+impl EdgeProbabilityModel {
+    /// Produce transparent log-odds contributions for one evidence vector.
+    #[must_use]
+    pub fn score(self, evidence: EdgeEvidenceVector) -> EdgeEvidenceScore {
+        let bias = self.bias;
+        let inliers = self.inlier_weight * evidence.inlier_quality;
+        let hamming = self.hamming_weight * evidence.hamming_quality;
+        let residual = self.residual_weight * evidence.residual_quality;
+        let geometry = self.geometry_weight * evidence.geometry_quality;
+        let neighbor = self.neighbor_weight * evidence.neighbor_quality;
+        let transform = self.transform_weight * evidence.transform_quality;
+        let topology = self.topology_weight * evidence.topology_support;
+        let topology_anchor = self.topology_anchor_weight * evidence.topology_anchor_support;
+        let contact_blob = self.contact_blob_weight * evidence.contact_blob_support;
+        let cycle = self.cycle_weight * evidence.cycle_support;
+        let ambiguity = -self.ambiguity_penalty_weight * evidence.ambiguity_penalty;
         let log_odds = bias
             + inliers
             + hamming
