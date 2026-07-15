@@ -8,6 +8,9 @@ use finger_bio_core::{
 pub(crate) type AppError = Box<dyn Error + Send + Sync>;
 pub(crate) type AppResult<T> = Result<T, AppError>;
 
+pub(crate) const CONTACT_BLOB_MIN_AREA: usize = 4;
+pub(crate) const CONTACT_BLOB_MAX_PER_MASK: usize = 4;
+
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub(crate) enum DescriptorChoice {
     Random,

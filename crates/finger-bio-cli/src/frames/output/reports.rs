@@ -253,6 +253,11 @@ pub(in crate::frames) fn write_frame_report(
         "- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n",
         "- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n- ground-truth-contact-blobs.csv (when --ground-truth is provided)\n",
     );
+    report.push_str(&format!(
+        "\ncontact_blob_extraction:\nmin_area_px: {}\nmax_blobs_per_mask: {}\n",
+        crate::common::CONTACT_BLOB_MIN_AREA,
+        crate::common::CONTACT_BLOB_MAX_PER_MASK,
+    ));
     report.push_str(&program_arguments_report());
     fs::write(output_dir.join("frame-stitch-report.txt"), report)?;
     Ok(())

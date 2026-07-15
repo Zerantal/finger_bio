@@ -1,7 +1,7 @@
 use super::*;
+use crate::common::{CONTACT_BLOB_MAX_PER_MASK, CONTACT_BLOB_MIN_AREA};
 use std::collections::VecDeque;
 
-const CONTACT_BLOB_MIN_AREA: usize = 4;
 const CONTACT_BLOB_STABLE_MAX_CENTROID_ERROR: f64 = 4.0;
 const CONTACT_BLOB_STABLE_MAX_ANCHOR_ERROR: f64 = 5.0;
 const CONTACT_BLOB_STABLE_MAX_RELATIVE_ERROR: f64 = 4.0;
@@ -326,7 +326,7 @@ fn contact_blobs_for_mask(
         .map(|value| mask.selects(*value, threshold))
         .collect::<Vec<_>>();
     let mut visited = vec![false; selected.len()];
-    let mut blobs = Vec::new();
+    let mut components = Vec::new();
     for index in 0..selected.len() {
         if visited[index] || !selected[index] {
             continue;
@@ -335,16 +335,22 @@ fn contact_blobs_for_mask(
         if component.len() < CONTACT_BLOB_MIN_AREA {
             continue;
         }
-        let blob_index = blobs.len();
-        blobs.push(describe_component(
-            frame_index,
-            frame,
-            mask,
-            blob_index,
-            &component,
-        ));
+        components.push(component);
     }
-    blobs
+    components.sort_by(|left, right| {
+        right
+            .len()
+            .cmp(&left.len())
+            .then_with(|| left.first().cmp(&right.first()))
+    });
+    components
+        .iter()
+        .take(CONTACT_BLOB_MAX_PER_MASK)
+        .enumerate()
+        .map(|(blob_index, component)| {
+            describe_component(frame_index, frame, mask, blob_index, component)
+        })
+        .collect()
 }
 
 fn describe_component(

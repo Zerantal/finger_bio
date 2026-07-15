@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 
+use crate::common::{CONTACT_BLOB_MAX_PER_MASK, CONTACT_BLOB_MIN_AREA};
+
 use super::{
     CONTACT_BLOB, CONTACT_SELECTED, CONTACT_UNSELECTED, GalleryAnnotation, GalleryTile, GrayImage,
     LegendEntry, gallery_tile_from_rgb_with_annotations,
 };
-
-const CONTACT_BLOB_MIN_AREA: usize = 4;
 
 const CONTACT_EXTREME_CAPTIONS: [(&str, ContactExtreme); 2] = [
     ("Contact peak 98th", ContactExtreme::Peak(0.98)),
@@ -77,7 +77,7 @@ fn percentile_nearest_rank(sorted: &[u8], percentile: f64) -> u8 {
 
 fn contact_blob_annotations(mask: &[bool], width: usize, height: usize) -> Vec<GalleryAnnotation> {
     let mut visited = vec![false; mask.len()];
-    let mut annotations = Vec::new();
+    let mut blobs = Vec::new();
     for y in 0..height {
         for x in 0..width {
             let start = y * width + x;
@@ -88,16 +88,26 @@ fn contact_blob_annotations(mask: &[bool], width: usize, height: usize) -> Vec<G
             if blob.area < CONTACT_BLOB_MIN_AREA {
                 continue;
             }
-            annotations.push(GalleryAnnotation::ScaledCircle {
-                x: blob.centroid_x,
-                y: blob.centroid_y,
-                radius: blob_radius(blob.area),
-                color: CONTACT_BLOB,
-                width: 2,
-            });
+            blobs.push(blob);
         }
     }
-    annotations
+    blobs.sort_by(|left, right| {
+        right
+            .area
+            .cmp(&left.area)
+            .then_with(|| left.first_index.cmp(&right.first_index))
+    });
+    blobs
+        .into_iter()
+        .take(CONTACT_BLOB_MAX_PER_MASK)
+        .map(|blob| GalleryAnnotation::ScaledCircle {
+            x: blob.centroid_x,
+            y: blob.centroid_y,
+            radius: blob_radius(blob.area),
+            color: CONTACT_BLOB,
+            width: 2,
+        })
+        .collect()
 }
 
 fn blob_radius(area: usize) -> f64 {
@@ -105,6 +115,7 @@ fn blob_radius(area: usize) -> f64 {
 }
 
 struct ContactBlob {
+    first_index: usize,
     area: usize,
     centroid_x: f64,
     centroid_y: f64,
@@ -142,6 +153,7 @@ fn trace_blob(
         }
     }
     ContactBlob {
+        first_index: start,
         area,
         centroid_x: sum_x / area as f64,
         centroid_y: sum_y / area as f64,

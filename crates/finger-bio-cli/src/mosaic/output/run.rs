@@ -214,6 +214,11 @@ pub(in crate::mosaic) fn write_report(
         report.push_str(&format!("\nreproduce_command:\n{}\n", reproduce_command));
     }
     report.push_str(&format!(
+        "\ncontact_blob_extraction:\nmin_area_px: {}\nmax_blobs_per_mask: {}\n",
+        crate::common::CONTACT_BLOB_MIN_AREA,
+        crate::common::CONTACT_BLOB_MAX_PER_MASK,
+    ));
+    report.push_str(&format!(
         "\nevidence_mode: {}\ngraph_signature: {:016x}\nrequested_patches: {}\nsample_step_x: {}\nsample_step_y: {}\nforeground_mask: {}\nridge_foreground: {}\nforeground_erosion_radius: {}\nforeground_low_stddev: {:.2}\nforeground_high_stddev: {:.2}\nmin_foreground_support: {:.3}\nmean_foreground_coverage: {:.4}\n",
         if options.image_assisted { "image-assisted-legacy" } else { "descriptor-only" },
         result.graph_signature,

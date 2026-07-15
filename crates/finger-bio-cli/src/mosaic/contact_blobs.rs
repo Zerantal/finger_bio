@@ -2,9 +2,10 @@ use std::collections::VecDeque;
 
 use finger_bio_core::{EdgeEvidenceKind, MosaicEdge};
 
+use crate::common::{CONTACT_BLOB_MAX_PER_MASK, CONTACT_BLOB_MIN_AREA};
+
 use super::{ContactBlobPromotionAudit, MosaicPatch, SimilarityTransform, ridge_angle_refinement};
 
-const CONTACT_BLOB_MIN_AREA: usize = 4;
 const CONTACT_BLOB_STABLE_MAX_CENTROID_ERROR: f64 = 4.0;
 
 const CONTACT_BLOB_PROMOTE_MIN_INLIERS: usize = 4;
@@ -20,8 +21,8 @@ const CONTACT_BLOB_REFINE_MIN_MATCHES: usize = 3;
 const CONTACT_BLOB_REFINE_MIN_WEIGHTED_SUPPORT: f64 = 1.20;
 
 const CONTACT_MASKS: [ContactMaskSpec; 2] = [
-    ContactMaskSpec::new("contact-peak-95th", ContactMaskKind::Peak, 0.95),
-    ContactMaskSpec::new("contact-low-95th", ContactMaskKind::Low, 0.95),
+    ContactMaskSpec::new("contact-peak-98th", ContactMaskKind::Peak, 0.98),
+    ContactMaskSpec::new("contact-low-98th", ContactMaskKind::Low, 0.98),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,7 +280,7 @@ fn contact_blobs_for_mask(
         .map(|value| mask.selects(*value, threshold))
         .collect::<Vec<_>>();
     let mut visited = vec![false; selected.len()];
-    let mut blobs = Vec::new();
+    let mut components = Vec::new();
     for index in 0..selected.len() {
         if visited[index] || !selected[index] {
             continue;
@@ -288,9 +289,19 @@ fn contact_blobs_for_mask(
         if component.len() < CONTACT_BLOB_MIN_AREA {
             continue;
         }
-        blobs.push(describe_component(patch, mask, &component));
+        components.push(component);
     }
-    blobs
+    components.sort_by(|left, right| {
+        right
+            .len()
+            .cmp(&left.len())
+            .then_with(|| left.first().cmp(&right.first()))
+    });
+    components
+        .iter()
+        .take(CONTACT_BLOB_MAX_PER_MASK)
+        .map(|component| describe_component(patch, mask, component))
+        .collect()
 }
 
 fn describe_component(
