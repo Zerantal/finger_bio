@@ -273,7 +273,12 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
     output_dir: &Path,
     frames: &[FrameInput],
     edges: &[MosaicEdge],
+    source: TopologyFeatureSource,
 ) -> AppResult<()> {
+    let topology_evidence = frame_topology_evidence(frames, source);
+    let anchor_descriptors = frame_topology_anchor_descriptors(frames, source);
+    let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchor_descriptors);
+    let topology_config = topology_promotion_config();
     let (_, ids) = frame_component_map(frames.len(), edges);
     let mut ordered: Vec<_> = edges.iter().collect();
     ordered.sort_by(|left, right| {
@@ -324,6 +329,26 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
         "contact_blob_mean_relative_error",
         "contact_blob_mean_orientation_error_deg",
         "contact_blob_promotable",
+        "evidence_inlier_quality",
+        "evidence_hamming_quality",
+        "evidence_residual_quality",
+        "evidence_geometry_quality",
+        "evidence_neighbor_quality",
+        "evidence_transform_quality",
+        "evidence_topology_support",
+        "evidence_topology_anchor_support",
+        "evidence_contact_blob_support",
+        "evidence_cycle_support",
+        "evidence_ambiguity_penalty",
+        "evidence_log_odds",
+        "evidence_heuristic_probability",
+        "evidence_bias_log_odds",
+        "evidence_descriptor_log_odds",
+        "evidence_topology_log_odds",
+        "evidence_anchor_log_odds",
+        "evidence_contact_blob_log_odds",
+        "evidence_cycle_log_odds",
+        "evidence_ambiguity_log_odds",
         "angle_deg",
         "tx",
         "ty",
@@ -336,6 +361,25 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
         };
         let contact_support =
             contact_blob_support_summary(frames, edge.a, edge.b, edge.transform_ab);
+        let topology_stats = topology_hypothesis_stats(
+            &topology_evidence,
+            &anchors_by_frame,
+            edge.a,
+            edge.b,
+            edge.transform_ab,
+            topology_config,
+        );
+        let evidence = EdgeEvidenceVector::from_edge(
+            edge,
+            EdgeEvidenceContext {
+                topology_support: topology_stats.topology_weighted_support as f64
+                    + topology_stats.soft_hard_weighted_support,
+                topology_anchor_support: topology_stats.anchor_descriptor_weighted_support,
+                contact_blob_support: contact_support.weighted_support,
+                cycle_confirmed: edge.cycle_confirmed,
+            },
+        );
+        let evidence_score = evidence.score();
         writer.write_record([
             frame_name(edge.a),
             frame_name(edge.b),
@@ -377,6 +421,34 @@ pub(in crate::frames) fn write_frame_pairwise_csv(
             finite_or_blank(contact_support.mean_relative_error),
             finite_or_blank(contact_support.mean_orientation_error_degrees),
             yes_no(contact_blob_support_promotable(&contact_support)).to_owned(),
+            format!("{:.4}", evidence.inlier_quality),
+            format!("{:.4}", evidence.hamming_quality),
+            format!("{:.4}", evidence.residual_quality),
+            format!("{:.4}", evidence.geometry_quality),
+            format!("{:.4}", evidence.neighbor_quality),
+            format!("{:.4}", evidence.transform_quality),
+            format!("{:.4}", evidence.topology_support),
+            format!("{:.4}", evidence.topology_anchor_support),
+            format!("{:.4}", evidence.contact_blob_support),
+            format!("{:.4}", evidence.cycle_support),
+            format!("{:.4}", evidence.ambiguity_penalty),
+            format!("{:.4}", evidence_score.log_odds),
+            format!("{:.6}", evidence_score.heuristic_probability),
+            format!("{:.4}", evidence_score.bias),
+            format!(
+                "{:.4}",
+                evidence_score.inliers
+                    + evidence_score.hamming
+                    + evidence_score.residual
+                    + evidence_score.geometry
+                    + evidence_score.neighbor
+                    + evidence_score.transform
+            ),
+            format!("{:.4}", evidence_score.topology),
+            format!("{:.4}", evidence_score.topology_anchor),
+            format!("{:.4}", evidence_score.contact_blob),
+            format!("{:.4}", evidence_score.cycle),
+            format!("{:.4}", evidence_score.ambiguity),
             format!("{:.2}", edge.transform_ab.angle.to_degrees()),
             format!("{:.2}", edge.transform_ab.tx),
             format!("{:.2}", edge.transform_ab.ty),

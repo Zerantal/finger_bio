@@ -440,7 +440,7 @@ fn write_run_outputs(
         .save_pgm(output.join("mosaic-ground-truth.pgm"))?;
     render_mosaic(&result.patches, &result.poses)?.save_pgm(output.join("mosaic-estimated.pgm"))?;
     write_patches_csv(output, result)?;
-    write_edges_csv(output, result)?;
+    write_edges_csv(output, result, options)?;
     write_topology_promotion_diagnostics_csv(output, result, options)?;
     write_report(output, result, options, descriptor_visuals)?;
     Ok(())

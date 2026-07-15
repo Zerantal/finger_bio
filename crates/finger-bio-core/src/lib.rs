@@ -4,6 +4,7 @@
 //! compatibility constants. Algorithm ports replace the Python reference
 //! implementation incrementally while preserving the fixture behavior.
 
+pub mod edge_evidence;
 pub mod features;
 pub mod graph;
 pub mod image;
@@ -16,6 +17,7 @@ pub mod ridgemap_topology;
 pub mod topology_match;
 pub mod verification;
 
+pub use edge_evidence::{EdgeEvidenceContext, EdgeEvidenceScore, EdgeEvidenceVector};
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
     ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,

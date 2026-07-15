@@ -24,18 +24,19 @@ pub(crate) use crate::topology_common::{
 };
 use finger_bio_core::{
     AnchorDescriptorSupport, DescriptorEvidence, DescriptorRarity, EdgeAcceptanceConfig,
-    EdgeEvidenceKind, EdgeMeasurementConfig, FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig,
-    GrayImage, MatchConfig, MosaicEdge, PatchEvidence, RansacHypothesis, RidgeBoundarySide,
-    RidgeCourse, RidgeCourseKind, RidgeEndpointClass, RidgeMapTopologyDiagnosticReason,
-    RidgeMapTopologyDiagnosticStatus, RidgeNodeId, RidgeNodeKind, RidgeTopologyEndpoint,
-    RidgeTopologyEvent, RidgeTopologyKind, RidgeTopologyRole, SimilarityTransform,
-    SoftTopologyEvent, SoftTopologyKind, TopologyAnchorDescriptor, TopologyAnchorKind,
-    TopologyHypothesisStats, TopologyJunctionRejection, TopologyJunctionRejectionReason,
-    TopologyPatchEvidence, TopologyPolarity, VerificationPolicy, apply_combined_topology_promotion,
-    apply_edge_acceptance, average_hamming_distance, axial_angle_delta, best_probe_pose_support,
-    connected_components, descriptor_rarity_weight, endpoint_topology_transform_support,
-    feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
-    ransac_similarity, soft_hard_bifurcation_transform_support, soft_topology_transform_support,
+    EdgeEvidenceContext, EdgeEvidenceKind, EdgeEvidenceVector, EdgeMeasurementConfig,
+    FT9201_IMAGE_DIMENSIONS, Feature, FeatureConfig, GrayImage, MatchConfig, MosaicEdge,
+    PatchEvidence, RansacHypothesis, RidgeBoundarySide, RidgeCourse, RidgeCourseKind,
+    RidgeEndpointClass, RidgeMapTopologyDiagnosticReason, RidgeMapTopologyDiagnosticStatus,
+    RidgeNodeId, RidgeNodeKind, RidgeTopologyEndpoint, RidgeTopologyEvent, RidgeTopologyKind,
+    RidgeTopologyRole, SimilarityTransform, SoftTopologyEvent, SoftTopologyKind,
+    TopologyAnchorDescriptor, TopologyAnchorKind, TopologyHypothesisStats,
+    TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPatchEvidence,
+    TopologyPolarity, VerificationPolicy, apply_combined_topology_promotion, apply_edge_acceptance,
+    average_hamming_distance, axial_angle_delta, best_probe_pose_support, connected_components,
+    descriptor_rarity_weight, endpoint_topology_transform_support, feature_spread, match_features,
+    measure_descriptor_edge, measure_mosaic_edge, ransac_similarity,
+    soft_hard_bifurcation_transform_support, soft_topology_transform_support,
     topology_anchor_kind_name, topology_anchor_sample_position, topology_anchor_transform_support,
     topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
     topology_weighted_support, verification_rarity_evidence,
@@ -513,7 +514,7 @@ fn write_frame_stitch(
     )?;
     write_frame_patch_corpus(output_dir, frames)?;
     write_frame_patches_csv(output_dir, frames, &poses, &edges)?;
-    write_frame_pairwise_csv(output_dir, frames, &edges)?;
+    write_frame_pairwise_csv(output_dir, frames, &edges, topology_feature_source)?;
     write_frame_topology_csv(output_dir, frames)?;
     write_frame_topology_endpoint_csv(output_dir, frames)?;
     write_frame_ridgemap_topology_csv(output_dir, frames)?;

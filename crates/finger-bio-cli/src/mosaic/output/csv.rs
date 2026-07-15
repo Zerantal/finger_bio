@@ -1,4 +1,8 @@
 use super::*;
+use crate::topology_common::{
+    topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
+};
+use finger_bio_core::{EdgeEvidenceContext, EdgeEvidenceVector, topology_hypothesis_stats};
 
 pub(in crate::mosaic) fn write_patches_csv(
     output: &Path,
@@ -68,7 +72,12 @@ fn finite_or_blank(value: f64) -> String {
 pub(in crate::mosaic) fn write_edges_csv(
     output: &Path,
     result: &SimulationResult,
+    options: &MosaicOptions,
 ) -> AppResult<()> {
+    let topology_evidence = mosaic_topology_evidence(&result.patches, options);
+    let topology_config = topology_promotion_config();
+    let anchor_descriptors = topology_anchor_descriptors_for(&topology_evidence);
+    let anchors_by_patch = topology_anchors_by_item(result.patches.len(), &anchor_descriptors);
     let (_, ids) = component_map(result.patches.len(), &result.edges);
     let mut edges: Vec<_> = result.edges.iter().enumerate().collect();
     edges.sort_by(|left, right| {
@@ -138,6 +147,26 @@ pub(in crate::mosaic) fn write_edges_csv(
         "contact_blob_refined_anchor_error",
         "contact_blob_refined_relative_error",
         "contact_blob_refined_orientation_error_deg",
+        "evidence_inlier_quality",
+        "evidence_hamming_quality",
+        "evidence_residual_quality",
+        "evidence_geometry_quality",
+        "evidence_neighbor_quality",
+        "evidence_transform_quality",
+        "evidence_topology_support",
+        "evidence_topology_anchor_support",
+        "evidence_contact_blob_support",
+        "evidence_cycle_support",
+        "evidence_ambiguity_penalty",
+        "evidence_log_odds",
+        "evidence_heuristic_probability",
+        "evidence_bias_log_odds",
+        "evidence_descriptor_log_odds",
+        "evidence_topology_log_odds",
+        "evidence_anchor_log_odds",
+        "evidence_contact_blob_log_odds",
+        "evidence_cycle_log_odds",
+        "evidence_ambiguity_log_odds",
         "ridge_angle_samples",
         "ridge_angle_weight",
         "ridge_angle_raw_correction_deg",
@@ -172,6 +201,25 @@ pub(in crate::mosaic) fn write_edges_csv(
         );
         let contact_support =
             contact_blob_support_summary(&result.patches, edge.a, edge.b, edge.transform_ab);
+        let topology_stats = topology_hypothesis_stats(
+            &topology_evidence,
+            &anchors_by_patch,
+            edge.a,
+            edge.b,
+            edge.transform_ab,
+            topology_config,
+        );
+        let evidence = EdgeEvidenceVector::from_edge(
+            edge,
+            EdgeEvidenceContext {
+                topology_support: topology_stats.topology_weighted_support as f64
+                    + topology_stats.soft_hard_weighted_support,
+                topology_anchor_support: topology_stats.anchor_descriptor_weighted_support,
+                contact_blob_support: contact_support.weighted_support,
+                cycle_confirmed: edge.cycle_confirmed,
+            },
+        );
+        let evidence_score = evidence.score();
         let ridge_refinement =
             ridge_angle_refinement(&result.patches, edge.a, edge.b, edge.transform_ab);
         writer.write_record([
@@ -237,6 +285,34 @@ pub(in crate::mosaic) fn write_edges_csv(
             finite_or_blank(promotion_audit.refined_mean_anchor_error),
             finite_or_blank(promotion_audit.refined_mean_relative_error),
             finite_or_blank(promotion_audit.refined_mean_orientation_error_degrees),
+            format!("{:.4}", evidence.inlier_quality),
+            format!("{:.4}", evidence.hamming_quality),
+            format!("{:.4}", evidence.residual_quality),
+            format!("{:.4}", evidence.geometry_quality),
+            format!("{:.4}", evidence.neighbor_quality),
+            format!("{:.4}", evidence.transform_quality),
+            format!("{:.4}", evidence.topology_support),
+            format!("{:.4}", evidence.topology_anchor_support),
+            format!("{:.4}", evidence.contact_blob_support),
+            format!("{:.4}", evidence.cycle_support),
+            format!("{:.4}", evidence.ambiguity_penalty),
+            format!("{:.4}", evidence_score.log_odds),
+            format!("{:.6}", evidence_score.heuristic_probability),
+            format!("{:.4}", evidence_score.bias),
+            format!(
+                "{:.4}",
+                evidence_score.inliers
+                    + evidence_score.hamming
+                    + evidence_score.residual
+                    + evidence_score.geometry
+                    + evidence_score.neighbor
+                    + evidence_score.transform
+            ),
+            format!("{:.4}", evidence_score.topology),
+            format!("{:.4}", evidence_score.topology_anchor),
+            format!("{:.4}", evidence_score.contact_blob),
+            format!("{:.4}", evidence_score.cycle),
+            format!("{:.4}", evidence_score.ambiguity),
             ridge_refinement.samples.to_string(),
             format!("{:.4}", ridge_refinement.weight),
             format!("{:.2}", ridge_refinement.raw_correction.to_degrees()),
