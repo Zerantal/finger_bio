@@ -250,6 +250,10 @@ pub struct MosaicOptions {
     pub(super) descriptor_visuals: bool,
     #[arg(long, default_value_t = 32)]
     pub(super) descriptor_visual_limit: usize,
+    /// Internal report-only metadata used by benchmark-generated per-run
+    /// reports. This is intentionally not a CLI argument.
+    #[arg(skip)]
+    pub(super) reproduce_command: Option<String>,
 }
 
 #[derive(Clone, Debug, Args)]

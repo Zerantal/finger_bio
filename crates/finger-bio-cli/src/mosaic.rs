@@ -359,6 +359,8 @@ mod tests {
             image_assisted: false,
             enable_combined_topology_promotion: false,
             enable_contact_blob_promotion: false,
+            use_ridgemap_topology: false,
+            use_legacy_topology: false,
             patch_order_seed: None,
             min_response_pct: 75.0,
             min_coherence: 0.18,
@@ -432,6 +434,7 @@ mod tests {
             no_descriptor_visuals: false,
             descriptor_visuals: false,
             descriptor_visual_limit: 32,
+            reproduce_command: None,
         }
     }
 

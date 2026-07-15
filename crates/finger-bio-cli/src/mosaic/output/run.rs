@@ -210,6 +210,9 @@ pub(in crate::mosaic) fn write_report(
         options.jobs,
         result.runtime_seconds,
     );
+    if let Some(reproduce_command) = &options.reproduce_command {
+        report.push_str(&format!("\nreproduce_command:\n{}\n", reproduce_command));
+    }
     report.push_str(&format!(
         "\nevidence_mode: {}\ngraph_signature: {:016x}\nrequested_patches: {}\nsample_step_x: {}\nsample_step_y: {}\nforeground_mask: {}\nridge_foreground: {}\nforeground_erosion_radius: {}\nforeground_low_stddev: {:.2}\nforeground_high_stddev: {:.2}\nmin_foreground_support: {:.3}\nmean_foreground_coverage: {:.4}\n",
         if options.image_assisted { "image-assisted-legacy" } else { "descriptor-only" },

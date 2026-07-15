@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use rand::prelude::*;
 use rayon::prelude::*;
 
+use crate::common::shell_quote;
+
 use super::*;
 
 #[derive(Clone)]
@@ -92,7 +94,14 @@ pub fn run_benchmark_command(arguments: &MosaicBenchmarkArgs) -> AppResult<()> {
     let mut indexed_rows = pool.install(|| {
         run_specs
             .par_iter()
-            .map(|spec| run_benchmark_spec(spec, arguments.run_artifacts, params.as_ref()))
+            .map(|spec| {
+                run_benchmark_spec(
+                    spec,
+                    arguments.run_artifacts,
+                    params.as_ref(),
+                    arguments.params.as_deref(),
+                )
+            })
             .collect::<AppResult<Vec<_>>>()
     })?;
     indexed_rows.sort_by_key(|(index, _, _, _)| *index);
@@ -210,6 +219,7 @@ fn run_benchmark_spec(
     spec: &BenchmarkRunSpec,
     run_artifacts: bool,
     params: Option<&crate::stitch::StitchParams>,
+    params_path: Option<&Path>,
 ) -> AppResult<(
     usize,
     BenchmarkCase,
@@ -224,8 +234,16 @@ fn run_benchmark_spec(
         spec.identity,
         spec.seed
     );
+    let mut options = spec.case.options.clone();
+    options.reproduce_command = Some(benchmark_run_reproduce_command(
+        &options,
+        &spec.identity,
+        spec.seed,
+        &spec.output,
+        params_path,
+    ));
     let result = run_simulation(
-        &spec.case.options,
+        &options,
         Some(&spec.identity),
         spec.seed,
         &spec.output,
@@ -261,6 +279,345 @@ fn run_benchmark_spec(
         row.runtime_seconds
     );
     Ok((spec.index, spec.case.clone(), row, promotion_diagnostics))
+}
+
+fn benchmark_run_reproduce_command(
+    options: &MosaicOptions,
+    identity: &str,
+    seed: u64,
+    output: &Path,
+    params_path: Option<&Path>,
+) -> String {
+    let mut tokens = vec![
+        "cargo".to_owned(),
+        "run".to_owned(),
+        "--profile".to_owned(),
+        "fast".to_owned(),
+        "--bin".to_owned(),
+        "finger-bio".to_owned(),
+        "--".to_owned(),
+        "mosaic-sim".to_owned(),
+    ];
+    for input in &options.inputs {
+        tokens.push(shell_quote(&input.display().to_string()));
+    }
+    push_option_path(&mut tokens, "--output-dir", output);
+    push_option(&mut tokens, "--identity", identity);
+    push_option(&mut tokens, "--seed", seed);
+    if let Some(params_path) = params_path {
+        push_option_path(&mut tokens, "--params", params_path);
+    }
+    push_mosaic_options(&mut tokens, options);
+    shell_command_lines(&tokens)
+}
+
+fn push_mosaic_options(tokens: &mut Vec<String>, options: &MosaicOptions) {
+    if let Some(patches) = options.patches {
+        push_option(tokens, "--patches", patches);
+    }
+    push_option(
+        tokens,
+        "--sample-mode",
+        sample_mode_name(options.sample_mode),
+    );
+    if let Some(sample_step) = options.sample_step {
+        push_option(tokens, "--sample-step", sample_step);
+    }
+    if let Some(sample_step_x) = options.sample_step_x {
+        push_option(tokens, "--sample-step-x", sample_step_x);
+    }
+    if let Some(sample_step_y) = options.sample_step_y {
+        push_option(tokens, "--sample-step-y", sample_step_y);
+    }
+    push_option(tokens, "--center-jitter", options.center_jitter);
+    push_option(tokens, "--rotation-jitter", options.rotation_jitter);
+    push_option(tokens, "--rotation-min", options.rotation_min);
+    push_option(tokens, "--rotation-max", options.rotation_max);
+    push_option(tokens, "--contrast", options.contrast);
+    push_option(tokens, "--brightness", options.brightness);
+    push_option(tokens, "--noise", options.noise);
+    push_option(tokens, "--patch-width", options.patch_width);
+    push_option(tokens, "--patch-height", options.patch_height);
+    push_option(tokens, "--max-features", options.max_features);
+    push_option(tokens, "--nonmax-radius", options.nonmax_radius);
+    push_option(
+        tokens,
+        "--descriptor-mode",
+        descriptor_choice_name(options.descriptor_mode),
+    );
+    push_flag(tokens, "--image-assisted", options.image_assisted);
+    push_flag(
+        tokens,
+        "--enable-combined-topology-promotion",
+        options.enable_combined_topology_promotion,
+    );
+    push_flag(
+        tokens,
+        "--enable-contact-blob-promotion",
+        options.enable_contact_blob_promotion,
+    );
+    push_flag(
+        tokens,
+        "--use-ridgemap-topology",
+        options.use_ridgemap_topology,
+    );
+    push_flag(tokens, "--use-legacy-topology", options.use_legacy_topology);
+    push_option(
+        tokens,
+        "--topology-thinning",
+        topology_thinning_choice_name(options.topology_thinning),
+    );
+    push_option(
+        tokens,
+        "--topology-thinning-scale",
+        options.topology_thinning_scale,
+    );
+    if let Some(patch_order_seed) = options.patch_order_seed {
+        push_option(tokens, "--patch-order-seed", patch_order_seed);
+    }
+    push_option(tokens, "--min-response-pct", options.min_response_pct);
+    push_option(tokens, "--min-coherence", options.min_coherence);
+    push_option(tokens, "--border", options.border);
+    push_flag(tokens, "--no-foreground-mask", options.no_foreground_mask);
+    push_flag(tokens, "--no-ridge-foreground", options.no_ridge_foreground);
+    push_option(tokens, "--foreground-radius", options.foreground_radius);
+    push_option(
+        tokens,
+        "--foreground-low-stddev",
+        options.foreground_low_stddev,
+    );
+    push_option(
+        tokens,
+        "--foreground-high-stddev",
+        options.foreground_high_stddev,
+    );
+    push_option(
+        tokens,
+        "--foreground-smooth-radius",
+        options.foreground_smooth_radius,
+    );
+    push_option(
+        tokens,
+        "--foreground-erosion-radius",
+        options.foreground_erosion_radius,
+    );
+    push_option(
+        tokens,
+        "--min-foreground-center",
+        options.min_foreground_center,
+    );
+    push_option(
+        tokens,
+        "--min-foreground-support",
+        options.min_foreground_support,
+    );
+    push_option(tokens, "--max-distance", options.max_distance);
+    push_option(tokens, "--ratio", options.ratio);
+    push_option(tokens, "--mutual", options.mutual);
+    push_option(tokens, "--ransac-error", options.ransac_error);
+    push_option(
+        tokens,
+        "--max-orientation-rms-degrees",
+        options.max_orientation_rms_degrees,
+    );
+    push_option(
+        tokens,
+        "--max-pair-distance-rms",
+        options.max_pair_distance_rms,
+    );
+    push_option(
+        tokens,
+        "--corroboration-max-orientation-rms-degrees",
+        options.corroboration_max_orientation_rms_degrees,
+    );
+    push_option(
+        tokens,
+        "--corroboration-max-pair-distance-rms",
+        options.corroboration_max_pair_distance_rms,
+    );
+    push_option(tokens, "--spectral-weight", options.spectral_weight);
+    push_option(
+        tokens,
+        "--spectral-max-distance",
+        options.spectral_max_distance,
+    );
+    push_option(tokens, "--edge-min-inliers", options.edge_min_inliers);
+    push_option(
+        tokens,
+        "--edge-base-min-inliers",
+        options.edge_base_min_inliers,
+    );
+    push_option(tokens, "--edge-max-hamming", options.edge_max_hamming);
+    push_option(tokens, "--edge-max-residual", options.edge_max_residual);
+    push_option(tokens, "--edge-min-spread", options.edge_min_spread);
+    push_option(tokens, "--edge-min-geometry", options.edge_min_geometry);
+    push_option(tokens, "--edge-min-neighbor", options.edge_min_neighbor);
+    push_option(tokens, "--edge-min-corr", options.edge_min_corr);
+    push_option(tokens, "--edge-base-min-corr", options.edge_base_min_corr);
+    push_option(tokens, "--edge-cycle-confirm", options.edge_cycle_confirm);
+    push_option(
+        tokens,
+        "--edge-cycle-min-inliers",
+        options.edge_cycle_min_inliers,
+    );
+    push_option(
+        tokens,
+        "--edge-cycle-min-geometry",
+        options.edge_cycle_min_geometry,
+    );
+    push_option(
+        tokens,
+        "--edge-cycle-min-neighbor",
+        options.edge_cycle_min_neighbor,
+    );
+    push_option(
+        tokens,
+        "--edge-cycle-angle-error",
+        options.edge_cycle_angle_error,
+    );
+    push_option(
+        tokens,
+        "--edge-cycle-translation-error",
+        options.edge_cycle_translation_error,
+    );
+    push_flag(
+        tokens,
+        "--no-promote-provisional",
+        options.no_promote_provisional,
+    );
+    push_option(tokens, "--promote-min-inliers", options.promote_min_inliers);
+    push_option(tokens, "--promote-min-corr", options.promote_min_corr);
+    push_option(tokens, "--promote-min-spread", options.promote_min_spread);
+    push_option(
+        tokens,
+        "--promote-min-geometry",
+        options.promote_min_geometry,
+    );
+    push_option(
+        tokens,
+        "--promote-min-neighbor",
+        options.promote_min_neighbor,
+    );
+    push_option(tokens, "--promote-angle-error", options.promote_angle_error);
+    push_option(
+        tokens,
+        "--promote-translation-error",
+        options.promote_translation_error,
+    );
+    push_flag(tokens, "--expand-components", options.expand_components);
+    push_flag(
+        tokens,
+        "--no-expand-components",
+        options.no_expand_components,
+    );
+    push_option(tokens, "--expand-min-support", options.expand_min_support);
+    push_option(tokens, "--expand-min-inliers", options.expand_min_inliers);
+    push_option(
+        tokens,
+        "--expand-strong-inliers",
+        options.expand_strong_inliers,
+    );
+    push_option(
+        tokens,
+        "--expand-min-strong-support",
+        options.expand_min_strong_support,
+    );
+    push_option(tokens, "--expand-min-spread", options.expand_min_spread);
+    push_option(tokens, "--expand-max-hamming", options.expand_max_hamming);
+    push_option(tokens, "--expand-max-spectral", options.expand_max_spectral);
+    push_option(tokens, "--expand-min-geometry", options.expand_min_geometry);
+    push_option(tokens, "--expand-min-neighbor", options.expand_min_neighbor);
+    push_option(tokens, "--expand-min-corr", options.expand_min_corr);
+    push_option(tokens, "--expand-max-residual", options.expand_max_residual);
+    push_option(tokens, "--expand-angle-error", options.expand_angle_error);
+    push_option(
+        tokens,
+        "--expand-translation-error",
+        options.expand_translation_error,
+    );
+    push_option(
+        tokens,
+        "--expand-spectral-weight",
+        options.expand_spectral_weight,
+    );
+    push_option(tokens, "--ncc-step", options.ncc_step);
+    push_option(tokens, "--ncc-min-pixels", options.ncc_min_pixels);
+    push_option(tokens, "--ncc-weight", options.ncc_weight);
+    push_option(tokens, "--jobs", options.jobs);
+    push_option(tokens, "--chunksize", options.chunksize);
+    push_option(tokens, "--audit-max-angle", options.audit_max_angle);
+    push_option(
+        tokens,
+        "--audit-max-translation",
+        options.audit_max_translation,
+    );
+    push_flag(tokens, "--no-place-components", options.no_place_components);
+    push_flag(
+        tokens,
+        "--no-descriptor-visuals",
+        options.no_descriptor_visuals,
+    );
+    push_flag(tokens, "--descriptor-visuals", options.descriptor_visuals);
+    push_option(
+        tokens,
+        "--descriptor-visual-limit",
+        options.descriptor_visual_limit,
+    );
+}
+
+fn push_option<T: std::fmt::Display>(tokens: &mut Vec<String>, name: &str, value: T) {
+    tokens.push(name.to_owned());
+    tokens.push(shell_quote(&value.to_string()));
+}
+
+fn push_option_path(tokens: &mut Vec<String>, name: &str, value: &Path) {
+    push_option(tokens, name, value.display());
+}
+
+fn push_flag(tokens: &mut Vec<String>, name: &str, enabled: bool) {
+    if enabled {
+        tokens.push(name.to_owned());
+    }
+}
+
+fn shell_command_lines(tokens: &[String]) -> String {
+    const COMMAND_PREFIX_TOKENS: usize = 8;
+    const VALUELESS_FLAGS: &[&str] = &[
+        "--image-assisted",
+        "--enable-combined-topology-promotion",
+        "--enable-contact-blob-promotion",
+        "--use-ridgemap-topology",
+        "--use-legacy-topology",
+        "--no-foreground-mask",
+        "--no-ridge-foreground",
+        "--no-promote-provisional",
+        "--expand-components",
+        "--no-expand-components",
+        "--no-place-components",
+        "--no-descriptor-visuals",
+        "--descriptor-visuals",
+    ];
+
+    let mut lines = Vec::new();
+    let command_prefix_len = tokens.len().min(COMMAND_PREFIX_TOKENS);
+    lines.push(tokens[..command_prefix_len].join(" "));
+
+    let mut index = command_prefix_len;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if token.starts_with("--")
+            && !VALUELESS_FLAGS.contains(&token.as_str())
+            && let Some(value) = tokens.get(index + 1)
+        {
+            lines.push(format!("  {token} {value}"));
+            index += 2;
+        } else {
+            lines.push(format!("  {token}"));
+            index += 1;
+        }
+    }
+
+    lines.join(" \\\n")
 }
 
 fn select_benchmark_identities(
