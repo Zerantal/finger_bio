@@ -563,6 +563,7 @@ fn push_mosaic_options(tokens: &mut Vec<String>, options: &MosaicOptions) {
         "--descriptor-visual-limit",
         options.descriptor_visual_limit,
     );
+    push_flag(tokens, "--depth-band-visuals", options.depth_band_visuals);
 }
 
 fn push_option<T: std::fmt::Display>(tokens: &mut Vec<String>, name: &str, value: T) {
@@ -596,6 +597,7 @@ fn shell_command_lines(tokens: &[String]) -> String {
         "--no-place-components",
         "--no-descriptor-visuals",
         "--descriptor-visuals",
+        "--depth-band-visuals",
     ];
 
     let mut lines = Vec::new();

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use finger_bio_core::{
-    Feature, GrayImage, MosaicEdge, RidgeTopologyEndpoint, RidgeTopologyEvent, SimilarityTransform,
-    SoftTopologyEvent,
+    Feature, GrayImage, MosaicEdge, RidgeMap, RidgeMapTopologyDiagnostic, RidgeTopologyEndpoint,
+    RidgeTopologyEvent, SimilarityTransform, SoftTopologyEvent, TopologyJunctionRejection,
 };
 
 pub(super) use crate::common::{
@@ -250,6 +250,9 @@ pub struct MosaicOptions {
     pub(super) descriptor_visuals: bool,
     #[arg(long, default_value_t = 32)]
     pub(super) descriptor_visual_limit: usize,
+    /// Include experimental 98th-percentile contact peak/low PNGs in descriptor galleries.
+    #[arg(long)]
+    pub(super) depth_band_visuals: bool,
     /// Internal report-only metadata used by benchmark-generated per-run
     /// reports. This is intentionally not a CLI argument.
     #[arg(skip)]
@@ -401,10 +404,21 @@ pub(super) struct MosaicPatch {
     pub(super) enhanced: GrayImage,
     pub(super) gabor_visual: GrayImage,
     pub(super) topology_binary: GrayImage,
+    pub(super) topology_binary_cleaned: GrayImage,
+    pub(super) topology_uncertainty: GrayImage,
+    pub(super) topology_raw_skeleton_high_res: GrayImage,
+    pub(super) topology_skeleton: GrayImage,
+    pub(super) topology_effective_adjacency_edges_high_res: Vec<(usize, usize)>,
+    pub(super) topology_ridge_map: RidgeMap,
+    pub(super) topology_junction_candidates: Vec<RidgeTopologyEvent>,
+    pub(super) topology_junction_rejections: Vec<TopologyJunctionRejection>,
+    pub(super) topology_trace_mask: GrayImage,
+    pub(super) topology_trace_junction_candidates: Vec<RidgeTopologyEvent>,
     pub(super) topology_endpoints: Vec<RidgeTopologyEndpoint>,
     pub(super) topology: Vec<RidgeTopologyEvent>,
     pub(super) ridgemap_topology_endpoints: Vec<RidgeTopologyEndpoint>,
     pub(super) ridgemap_topology: Vec<RidgeTopologyEvent>,
+    pub(super) ridgemap_topology_diagnostics: Vec<RidgeMapTopologyDiagnostic>,
     pub(super) topology_soft: Vec<SoftTopologyEvent>,
     pub(super) ridgemap_topology_soft: Vec<SoftTopologyEvent>,
     pub(super) topology_orientation: Vec<f64>,

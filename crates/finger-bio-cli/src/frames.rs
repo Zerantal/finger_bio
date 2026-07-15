@@ -55,6 +55,7 @@ mod visuals;
 
 use coverage::*;
 pub use coverage::{CoverageAnalyzeArgs, run_coverage_analyze_command};
+pub(crate) use discovery::FrameInput;
 use discovery::*;
 use ground_truth::*;
 use hypothesis_diagnostics::*;
@@ -64,6 +65,10 @@ use placement::*;
 use ridge_courses::*;
 pub use topology_eval::run_topology_eval_command;
 pub use verify::{FrameVerifyArgs, run_frame_verify_command};
+pub(crate) use visuals::{
+    write_descriptor_flow_markdown, write_descriptor_index_markdown,
+    write_frame_feature_visualizations,
+};
 
 const WIDTH: usize = FT9201_IMAGE_DIMENSIONS.width;
 const HEIGHT: usize = FT9201_IMAGE_DIMENSIONS.height;
@@ -94,7 +99,7 @@ const CONTACT_BLOB_PROMOTE_FUZZY_MIN_GEOMETRY: f64 = 55.0;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TopologyFeatureSource {
+pub(crate) enum TopologyFeatureSource {
     Legacy,
     RidgeMap,
 }

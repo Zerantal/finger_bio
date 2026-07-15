@@ -22,10 +22,10 @@ pub(super) use gallery::{
     gallery_tile_from_gray, gallery_tile_from_rgb, gallery_tile_from_rgb_with_annotations,
     gallery_tile_with_annotations, render_gallery_tile, write_frame_gallery_assets,
 };
-pub(super) use markdown::{write_descriptor_flow_markdown, write_descriptor_index_markdown};
+pub(crate) use markdown::{write_descriptor_flow_markdown, write_descriptor_index_markdown};
 use palette::*;
 
-pub(super) fn write_frame_feature_visualizations(
+pub(crate) fn write_frame_feature_visualizations(
     frame: &FrameInput,
     name: &str,
     output: &Path,

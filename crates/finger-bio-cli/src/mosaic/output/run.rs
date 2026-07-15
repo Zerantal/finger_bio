@@ -282,7 +282,12 @@ pub(in crate::mosaic) fn write_report(
         ),
     ));
     if descriptor_visuals {
-        report.push_str("- descriptors/*-features.{pgm,png}\n- descriptors/*-descriptor-bits.{pgm,png}\n- descriptors/*-spectral.{pgm,png}\n");
+        report.push_str(
+            "\ndescriptor_gallery_outputs:\n- descriptors/index.md\n- descriptors/flow.md\n- descriptors/<patch>/*.png\n- descriptors/flow/*.png\n",
+        );
+        if options.depth_band_visuals {
+            report.push_str("- descriptors/<patch>/contact-peak-98th.png\n- descriptors/<patch>/contact-low-98th.png\n");
+        }
     }
     report.push_str(&program_arguments_report());
     fs::write(output.join("mosaic-report.txt"), report)?;

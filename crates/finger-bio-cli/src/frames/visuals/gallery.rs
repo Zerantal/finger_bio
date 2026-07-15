@@ -10,29 +10,29 @@ use super::drawing::{
 use super::flow::write_frame_flow_png;
 use super::{AppResult, GrayImage};
 
-pub(in crate::frames) struct FrameGallery {
-    pub(in crate::frames) name: String,
-    pub(in crate::frames) flow_relative_path: String,
-    pub(in crate::frames) assets: Vec<GalleryAsset>,
+pub(crate) struct FrameGallery {
+    pub(crate) name: String,
+    pub(crate) flow_relative_path: String,
+    pub(crate) assets: Vec<GalleryAsset>,
 }
 
-pub(in crate::frames) struct GalleryAsset {
-    pub(in crate::frames) caption: &'static str,
-    pub(in crate::frames) relative_path: String,
-    pub(in crate::frames) legend: Vec<LegendEntry>,
+pub(crate) struct GalleryAsset {
+    pub(crate) caption: &'static str,
+    pub(crate) relative_path: String,
+    pub(crate) legend: Vec<LegendEntry>,
 }
 
-pub(in crate::frames) struct GalleryTile {
-    pub(in crate::frames) caption: &'static str,
-    pub(in crate::frames) width: usize,
-    pub(in crate::frames) height: usize,
-    pub(in crate::frames) pixels: Vec<u8>,
-    pub(in crate::frames) annotations: Vec<GalleryAnnotation>,
-    pub(in crate::frames) legend: Vec<LegendEntry>,
+pub(crate) struct GalleryTile {
+    pub(crate) caption: &'static str,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) pixels: Vec<u8>,
+    pub(crate) annotations: Vec<GalleryAnnotation>,
+    pub(crate) legend: Vec<LegendEntry>,
 }
 
 #[derive(Clone)]
-pub(in crate::frames) enum GalleryAnnotation {
+pub(crate) enum GalleryAnnotation {
     Cross {
         x: f64,
         y: f64,
@@ -79,9 +79,9 @@ pub(in crate::frames) enum GalleryAnnotation {
 }
 
 #[derive(Clone)]
-pub(in crate::frames) struct LegendEntry {
-    pub(in crate::frames) color: [u8; 3],
-    pub(in crate::frames) label: &'static str,
+pub(crate) struct LegendEntry {
+    pub(crate) color: [u8; 3],
+    pub(crate) label: &'static str,
 }
 
 impl LegendEntry {
@@ -90,10 +90,7 @@ impl LegendEntry {
     }
 }
 
-pub(in crate::frames) fn gallery_tile_from_gray(
-    caption: &'static str,
-    image: &GrayImage,
-) -> GalleryTile {
+pub(crate) fn gallery_tile_from_gray(caption: &'static str, image: &GrayImage) -> GalleryTile {
     gallery_tile_from_rgb(
         caption,
         image.width(),
@@ -102,7 +99,7 @@ pub(in crate::frames) fn gallery_tile_from_gray(
     )
 }
 
-pub(in crate::frames) fn gallery_tile_from_rgb(
+pub(crate) fn gallery_tile_from_rgb(
     caption: &'static str,
     width: usize,
     height: usize,
@@ -118,7 +115,7 @@ pub(in crate::frames) fn gallery_tile_from_rgb(
     }
 }
 
-pub(in crate::frames) fn gallery_tile_from_rgb_with_annotations(
+pub(crate) fn gallery_tile_from_rgb_with_annotations(
     caption: &'static str,
     width: usize,
     height: usize,
@@ -136,7 +133,7 @@ pub(in crate::frames) fn gallery_tile_from_rgb_with_annotations(
     }
 }
 
-pub(in crate::frames) fn gallery_tile_with_annotations(
+pub(crate) fn gallery_tile_with_annotations(
     caption: &'static str,
     image: &GrayImage,
     annotations: Vec<GalleryAnnotation>,
@@ -152,7 +149,7 @@ pub(in crate::frames) fn gallery_tile_with_annotations(
     }
 }
 
-pub(in crate::frames) fn write_frame_gallery_assets(
+pub(crate) fn write_frame_gallery_assets(
     output: &Path,
     name: &str,
     tiles: &[GalleryTile],
@@ -191,10 +188,7 @@ fn gallery_tile_render_scale(caption: &str, default_scale: usize) -> usize {
     }
 }
 
-pub(in crate::frames) fn render_gallery_tile(
-    tile: &GalleryTile,
-    scale: usize,
-) -> (usize, usize, Vec<u8>) {
+pub(crate) fn render_gallery_tile(tile: &GalleryTile, scale: usize) -> (usize, usize, Vec<u8>) {
     let width = tile.width * scale;
     let height = tile.height * scale;
     let mut pixels = vec![0; width * height * 3];

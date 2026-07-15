@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::{AppResult, FrameGallery, GalleryAsset};
 
-pub(in crate::frames) fn write_descriptor_index_markdown(
+pub(crate) fn write_descriptor_index_markdown(
     output: &Path,
     galleries: &[FrameGallery],
 ) -> AppResult<()> {
@@ -36,7 +36,7 @@ pub(in crate::frames) fn write_descriptor_index_markdown(
     Ok(())
 }
 
-pub(in crate::frames) fn write_descriptor_flow_markdown(
+pub(crate) fn write_descriptor_flow_markdown(
     output: &Path,
     galleries: &[FrameGallery],
 ) -> AppResult<()> {

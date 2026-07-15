@@ -9,7 +9,7 @@ use finger_bio_core::{
     ForegroundConfig, MatchConfig, MosaicEdge, PatchEvidence, SimilarityTransform,
     apply_combined_topology_promotion, apply_edge_acceptance, connected_components,
     extract_features, measure_descriptor_edge, measure_mosaic_edge, ridgemap_derived_endpoints,
-    ridgemap_derived_soft_topology, ridgemap_derived_topology,
+    ridgemap_derived_soft_topology, ridgemap_derived_topology, ridgemap_topology_diagnostics,
 };
 use rand::prelude::*;
 use rayon::prelude::*;
@@ -27,7 +27,7 @@ use super::topology_diagnostics::{
     mosaic_topology_evidence, write_topology_promotion_diagnostics_csv,
 };
 use super::types::{ContactBlobPromotionAudit, MosaicOptions, MosaicPatch, SimulationResult};
-use super::visuals::write_feature_visualizations;
+use super::visuals::write_mosaic_feature_visualizations;
 use crate::topology_common::topology_promotion_config;
 
 pub(super) fn run_simulation(
@@ -71,6 +71,10 @@ pub(super) fn run_simulation(
                     &extraction.topology_ridge_map,
                     &ridgemap_topology_endpoints,
                 );
+                let ridgemap_topology_diagnostics = ridgemap_topology_diagnostics(
+                    &extraction.topology_ridge_map,
+                    raw.image.dimensions(),
+                );
                 Ok(MosaicPatch {
                     raw,
                     foreground: extraction.foreground,
@@ -79,10 +83,23 @@ pub(super) fn run_simulation(
                     enhanced: extraction.gabor,
                     gabor_visual: extraction.gabor_masked,
                     topology_binary: extraction.topology_binary,
+                    topology_binary_cleaned: extraction.topology_binary_cleaned,
+                    topology_uncertainty: extraction.topology_uncertainty,
+                    topology_raw_skeleton_high_res: extraction.topology_raw_skeleton_high_res,
+                    topology_skeleton: extraction.topology_skeleton,
+                    topology_effective_adjacency_edges_high_res: extraction
+                        .topology_effective_adjacency_edges_high_res,
+                    topology_ridge_map: extraction.topology_ridge_map,
+                    topology_junction_candidates: extraction.topology_junction_candidates,
+                    topology_junction_rejections: extraction.topology_junction_rejections,
+                    topology_trace_mask: extraction.topology_trace_mask,
+                    topology_trace_junction_candidates: extraction
+                        .topology_trace_junction_candidates,
                     topology_endpoints: extraction.topology_endpoints,
                     topology: extraction.topology,
                     ridgemap_topology_endpoints,
                     ridgemap_topology,
+                    ridgemap_topology_diagnostics,
                     topology_soft: extraction.topology_soft,
                     ridgemap_topology_soft,
                     topology_orientation: extraction.topology_orientation,
@@ -415,9 +432,7 @@ fn write_run_outputs(
     if descriptor_visuals {
         let descriptor_dir = output.join("descriptors");
         fs::create_dir_all(&descriptor_dir)?;
-        for patch in &result.patches {
-            write_feature_visualizations(patch, &descriptor_dir, options.descriptor_visual_limit)?;
-        }
+        write_mosaic_feature_visualizations(&result.patches, &descriptor_dir, options)?;
     }
     write_patch_corpus(output, result)?;
     let ground_truth: Vec<_> = result.ground_truth.iter().copied().map(Some).collect();
