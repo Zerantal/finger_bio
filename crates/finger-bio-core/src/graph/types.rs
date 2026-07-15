@@ -142,6 +142,7 @@ pub struct MosaicEdge {
     pub provisional: bool,
     pub cycle_confirmed: bool,
     pub expanded: bool,
+    pub probabilistic_promoted: bool,
     pub promotion_support: usize,
 }
 

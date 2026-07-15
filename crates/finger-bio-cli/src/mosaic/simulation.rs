@@ -5,17 +5,18 @@ use std::path::Path;
 use std::time::Instant;
 
 use finger_bio_core::{
-    DescriptorEvidence, EdgeAcceptanceConfig, EdgeMeasurementConfig, FeatureConfig,
-    ForegroundConfig, MatchConfig, MosaicEdge, PatchEvidence, SimilarityTransform,
-    apply_combined_topology_promotion, apply_edge_acceptance, connected_components,
-    extract_features, measure_descriptor_edge, measure_mosaic_edge, ridgemap_derived_endpoints,
-    ridgemap_derived_soft_topology, ridgemap_derived_topology, ridgemap_topology_diagnostics,
+    DescriptorEvidence, EdgeAcceptanceConfig, EdgeEvidenceContext, EdgeEvidenceVector,
+    EdgeMeasurementConfig, FeatureConfig, ForegroundConfig, MatchConfig, MosaicEdge, PatchEvidence,
+    SimilarityTransform, apply_combined_topology_promotion, apply_edge_acceptance,
+    apply_probabilistic_promotion, connected_components, extract_features, measure_descriptor_edge,
+    measure_mosaic_edge, ridgemap_derived_endpoints, ridgemap_derived_soft_topology,
+    ridgemap_derived_topology, ridgemap_topology_diagnostics,
 };
 use rand::prelude::*;
 use rayon::prelude::*;
 
 use super::AppResult;
-use super::contact_blobs::apply_contact_blob_promotion;
+use super::contact_blobs::{apply_contact_blob_promotion, contact_blob_support_summary};
 use super::metrics::{coverage_metrics, edge_audit_metrics};
 use super::output::{
     render_mosaic, write_edges_csv, write_patch_corpus, write_patches_csv, write_report,
@@ -28,7 +29,10 @@ use super::topology_diagnostics::{
 };
 use super::types::{ContactBlobPromotionAudit, MosaicOptions, MosaicPatch, SimulationResult};
 use super::visuals::write_mosaic_feature_visualizations;
-use crate::topology_common::topology_promotion_config;
+use crate::topology_common::{
+    topology_anchor_descriptors_for, topology_anchors_by_item, topology_promotion_config,
+};
+use finger_bio_core::topology_hypothesis_stats;
 
 pub(super) fn run_simulation(
     options: &MosaicOptions,
@@ -183,6 +187,9 @@ pub(super) fn run_simulation(
     if options.enable_contact_blob_promotion {
         apply_contact_blob_promotion(&patches, &mut edges, &mut contact_blob_promotion_audit);
     }
+    if options.enable_probabilistic_promotion {
+        apply_mosaic_probabilistic_promotion(&patches, options, &mut edges);
+    }
     apply_accepted_edge_ridge_refinement(&patches, &mut edges, &contact_blob_promotion_audit);
     let ground_truth: Vec<_> = patches
         .iter()
@@ -219,6 +226,42 @@ pub(super) fn run_simulation(
         write_run_outputs(output_dir, &result, options, batch_defaults)?;
     }
     Ok(result)
+}
+
+fn apply_mosaic_probabilistic_promotion(
+    patches: &[MosaicPatch],
+    options: &MosaicOptions,
+    edges: &mut [MosaicEdge],
+) {
+    let evidence = mosaic_topology_evidence(patches, options);
+    let config = topology_promotion_config();
+    let anchors = topology_anchor_descriptors_for(&evidence);
+    let anchors_by_patch = topology_anchors_by_item(patches.len(), &anchors);
+    let vectors: Vec<_> = edges
+        .iter()
+        .map(|edge| {
+            let topology = topology_hypothesis_stats(
+                &evidence,
+                &anchors_by_patch,
+                edge.a,
+                edge.b,
+                edge.transform_ab,
+                config,
+            );
+            let contact = contact_blob_support_summary(patches, edge.a, edge.b, edge.transform_ab);
+            EdgeEvidenceVector::from_edge(
+                edge,
+                EdgeEvidenceContext {
+                    topology_support: topology.topology_weighted_support as f64
+                        + topology.soft_hard_weighted_support,
+                    topology_anchor_support: topology.anchor_descriptor_weighted_support,
+                    contact_blob_support: contact.weighted_support,
+                    cycle_confirmed: edge.cycle_confirmed,
+                },
+            )
+        })
+        .collect();
+    apply_probabilistic_promotion(edges, &vectors, 0.45, 0.60);
 }
 
 fn feature_config(options: &MosaicOptions) -> FeatureConfig {

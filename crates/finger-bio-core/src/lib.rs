@@ -19,7 +19,7 @@ pub mod verification;
 
 pub use edge_evidence::{
     EdgeEvidenceContext, EdgeEvidenceScore, EdgeEvidenceVector, EdgeProbabilityModel,
-    HAND_TUNED_EDGE_PROBABILITY_MODEL,
+    HAND_TUNED_EDGE_PROBABILITY_MODEL, apply_probabilistic_promotion,
 };
 pub use features::{
     BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,

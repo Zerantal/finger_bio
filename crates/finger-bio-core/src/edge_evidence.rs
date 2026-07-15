@@ -33,6 +33,10 @@ pub struct EdgeEvidenceVector {
     pub geometry_quality: f64,
     pub neighbor_quality: f64,
     pub transform_quality: f64,
+    /// Normalized disagreement from descriptor-pair geometry. This is the
+    /// complement of `transform_quality` and is intentionally separate from
+    /// hypothesis ambiguity.
+    pub descriptor_geometry_disagreement: f64,
     pub topology_support: f64,
     pub topology_anchor_support: f64,
     pub contact_blob_support: f64,
@@ -55,6 +59,7 @@ pub struct EdgeEvidenceScore {
     pub contact_blob: f64,
     pub cycle: f64,
     pub ambiguity: f64,
+    pub descriptor_geometry: f64,
     pub log_odds: f64,
     /// Heuristic score mapped through a logistic curve. It is intentionally
     /// not a calibrated probability yet.
@@ -88,7 +93,7 @@ pub struct EdgeProbabilityModel {
 /// score must remain diagnostic-only until benchmark and capture ground truth
 /// have been used to fit and validate a replacement.
 pub const HAND_TUNED_EDGE_PROBABILITY_MODEL: EdgeProbabilityModel = EdgeProbabilityModel {
-    name: "hand-tuned-v1",
+    name: "hand-tuned-v2",
     bias: -6.0,
     inlier_weight: 3.2,
     hamming_weight: 0.7,
@@ -118,6 +123,7 @@ impl EdgeEvidenceVector {
             (edge.orientation_rms_degrees / 4.0).max(edge.pair_distance_rms / 1.4),
             1.0,
         );
+        let descriptor_geometry_disagreement = 1.0 - transform_quality;
 
         // The normalizers intentionally correspond to evidence levels that
         // have been useful in existing promotion diagnostics, rather than to
@@ -127,10 +133,20 @@ impl EdgeEvidenceVector {
         let contact_blob_support = ratio(context.contact_blob_support, 2.0);
         let cycle_support = f64::from(context.cycle_confirmed || edge.cycle_confirmed);
 
-        // An inlier margin distinguishes the winning transform from the next
-        // descriptor hypothesis. A larger margin reduces this penalty.
+        // Ambiguity is not determined by the inlier margin alone. In sparse
+        // patches that value is often zero even for a useful match. Combine
+        // the winning inlier count with the number of distinct hypotheses and
+        // the hypothesis-score margin so that a well-supported, distinctive
+        // transform is penalized less.
         let inlier_margin = u8::try_from(edge.inlier_margin.min(3)).unwrap_or(3);
-        let ambiguity_penalty = 1.0 - f64::from(inlier_margin) / 3.0;
+        let inlier_margin_quality = f64::from(inlier_margin) / 3.0;
+        let hypothesis_count_quality = ratio(edge.distinct_hypotheses as f64, 24.0);
+        let hypothesis_margin_quality = ratio(edge.hypothesis_score_margin, 100.0);
+        let ambiguity_confidence = 0.25 * inlier_quality
+            + 0.25 * hypothesis_count_quality
+            + 0.25 * hypothesis_margin_quality
+            + 0.25 * inlier_margin_quality;
+        let ambiguity_penalty = 1.0 - ambiguity_confidence;
 
         Self {
             inlier_quality,
@@ -139,6 +155,7 @@ impl EdgeEvidenceVector {
             geometry_quality,
             neighbor_quality,
             transform_quality,
+            descriptor_geometry_disagreement,
             topology_support,
             topology_anchor_support,
             contact_blob_support,
@@ -170,6 +187,7 @@ impl EdgeProbabilityModel {
         let contact_blob = self.contact_blob_weight * evidence.contact_blob_support;
         let cycle = self.cycle_weight * evidence.cycle_support;
         let ambiguity = -self.ambiguity_penalty_weight * evidence.ambiguity_penalty;
+        let descriptor_geometry = geometry + transform;
         let log_odds = bias
             + inliers
             + hamming
@@ -196,10 +214,46 @@ impl EdgeProbabilityModel {
             contact_blob,
             cycle,
             ambiguity,
+            descriptor_geometry,
             log_odds,
             heuristic_probability,
         }
     }
+}
+
+/// Promote edges in a narrow diagnostic probability band after the normal
+/// descriptor safety checks have passed. The band is intentionally opt-in.
+pub fn apply_probabilistic_promotion(
+    edges: &mut [MosaicEdge],
+    evidence: &[EdgeEvidenceVector],
+    lower: f64,
+    upper: f64,
+) -> usize {
+    assert_eq!(edges.len(), evidence.len());
+    let mut promoted = 0;
+    for (edge, vector) in edges.iter_mut().zip(evidence) {
+        if edge.accepted
+            || !edge.descriptor_geometry_accepted
+            || edge.inliers < 4
+            || edge.average_hamming > 32.0
+            || edge.residual_rms > 4.5
+            || edge.geometry_score < 55.0
+            || edge.neighbor_consistency < 0.25
+        {
+            continue;
+        }
+        let probability = HAND_TUNED_EDGE_PROBABILITY_MODEL
+            .score(*vector)
+            .heuristic_probability;
+        if (lower..=upper).contains(&probability) {
+            edge.accepted = true;
+            edge.provisional = true;
+            edge.probabilistic_promoted = true;
+            edge.promotion_support = edge.promotion_support.max(1);
+            promoted += 1;
+        }
+    }
+    promoted
 }
 
 fn unit(value: f64) -> f64 {
@@ -267,6 +321,7 @@ mod tests {
             provisional: false,
             cycle_confirmed: false,
             expanded: false,
+            probabilistic_promoted: false,
             promotion_support: 0,
         }
     }
@@ -286,5 +341,40 @@ mod tests {
         .score();
         assert!(strong.heuristic_probability > weak.heuristic_probability);
         assert!(strong.topology > 0.0);
+    }
+
+    #[test]
+    fn geometry_disagreement_is_independent_of_hypothesis_ambiguity() {
+        let mut geometrically_poor = edge();
+        geometrically_poor.orientation_rms_degrees = 8.0;
+        geometrically_poor.pair_distance_rms = 3.0;
+        let mut ambiguous = edge();
+        ambiguous.distinct_hypotheses = 1;
+        ambiguous.hypothesis_score_margin = 0.0;
+        ambiguous.inlier_margin = 0;
+        let poor_geometry =
+            EdgeEvidenceVector::from_edge(&geometrically_poor, EdgeEvidenceContext::default());
+        let ambiguous_geometry =
+            EdgeEvidenceVector::from_edge(&ambiguous, EdgeEvidenceContext::default());
+        assert!(poor_geometry.descriptor_geometry_disagreement > 0.99);
+        assert!(ambiguous_geometry.descriptor_geometry_disagreement < 0.5);
+        assert!(poor_geometry.ambiguity_penalty < ambiguous_geometry.ambiguity_penalty);
+    }
+
+    #[test]
+    fn ambiguity_uses_hypothesis_distinctiveness() {
+        let mut ambiguous = edge();
+        ambiguous.distinct_hypotheses = 1;
+        ambiguous.hypothesis_score_margin = 0.0;
+        ambiguous.inlier_margin = 0;
+        let mut distinctive = ambiguous.clone();
+        distinctive.distinct_hypotheses = 24;
+        distinctive.hypothesis_score_margin = 100.0;
+        distinctive.inlier_margin = 3;
+        let ambiguous_vector =
+            EdgeEvidenceVector::from_edge(&ambiguous, EdgeEvidenceContext::default());
+        let distinctive_vector =
+            EdgeEvidenceVector::from_edge(&distinctive, EdgeEvidenceContext::default());
+        assert!(distinctive_vector.ambiguity_penalty < ambiguous_vector.ambiguity_penalty);
     }
 }

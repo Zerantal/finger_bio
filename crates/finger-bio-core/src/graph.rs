@@ -57,6 +57,7 @@ mod tests {
             provisional: false,
             cycle_confirmed: false,
             expanded: false,
+            probabilistic_promoted: false,
             promotion_support: 0,
         }
     }

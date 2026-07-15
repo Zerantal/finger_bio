@@ -20,6 +20,7 @@ pub fn apply_edge_acceptance(
         edge.provisional = false;
         edge.cycle_confirmed = false;
         edge.expanded = false;
+        edge.probabilistic_promoted = false;
         edge.topology_anchor_confirmed = false;
         edge.promotion_support = 0;
     }

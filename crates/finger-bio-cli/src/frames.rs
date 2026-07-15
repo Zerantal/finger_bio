@@ -33,13 +33,14 @@ use finger_bio_core::{
     SoftTopologyEvent, SoftTopologyKind, TopologyAnchorDescriptor, TopologyAnchorKind,
     TopologyHypothesisStats, TopologyJunctionRejection, TopologyJunctionRejectionReason,
     TopologyPatchEvidence, TopologyPolarity, VerificationPolicy, apply_combined_topology_promotion,
-    apply_edge_acceptance, average_hamming_distance, axial_angle_delta, best_probe_pose_support,
-    connected_components, descriptor_rarity_weight, endpoint_topology_transform_support,
-    feature_spread, match_features, measure_descriptor_edge, measure_mosaic_edge,
-    ransac_similarity, soft_hard_bifurcation_transform_support, soft_topology_transform_support,
-    topology_anchor_kind_name, topology_anchor_sample_position, topology_anchor_transform_support,
-    topology_combined_weighted_support, topology_hypothesis_stats, topology_transform_support,
-    topology_weighted_support, verification_rarity_evidence,
+    apply_edge_acceptance, apply_probabilistic_promotion, average_hamming_distance,
+    axial_angle_delta, best_probe_pose_support, connected_components, descriptor_rarity_weight,
+    endpoint_topology_transform_support, feature_spread, match_features, measure_descriptor_edge,
+    measure_mosaic_edge, ransac_similarity, soft_hard_bifurcation_transform_support,
+    soft_topology_transform_support, topology_anchor_kind_name, topology_anchor_sample_position,
+    topology_anchor_transform_support, topology_combined_weighted_support,
+    topology_hypothesis_stats, topology_transform_support, topology_weighted_support,
+    verification_rarity_evidence,
 };
 
 mod coverage;
@@ -98,6 +99,8 @@ const CONTACT_BLOB_PROMOTE_FUZZY_MAX_CENTROID_ERROR: f64 = 2.5;
 const CONTACT_BLOB_PROMOTE_MIN_GEOMETRY: f64 = 60.0;
 const CONTACT_BLOB_PROMOTE_FUZZY_MIN_GEOMETRY: f64 = 55.0;
 const FRAME_STITCH_MOSAIC_RENDER_SCALE: usize = 4;
+const PROBABILISTIC_PROMOTION_MIN: f64 = 0.10;
+const PROBABILISTIC_PROMOTION_MAX: f64 = 0.80;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TopologyFeatureSource {
@@ -200,6 +203,10 @@ pub struct FrameStitchArgs {
     /// promote near-miss descriptor geometry edges.
     #[arg(long)]
     enable_contact_blob_promotion: bool,
+    /// Experimental: promote safe descriptor near-misses in the hand-tuned
+    /// probability band [0.45, 0.60].
+    #[arg(long)]
+    enable_probabilistic_promotion: bool,
     /// Path to TOML configuration file with measurement and acceptance parameters.
     #[arg(long)]
     params: Option<PathBuf>,
@@ -353,6 +360,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         arguments.enable_combined_topology_promotion,
         topology_feature_source,
         arguments.enable_contact_blob_promotion,
+        arguments.enable_probabilistic_promotion,
         topology_polarity,
         arguments.topology_thinning,
         arguments.topology_thinning_scale,
@@ -389,6 +397,7 @@ fn write_frame_stitch(
     enable_combined_topology_promotion: bool,
     topology_feature_source: TopologyFeatureSource,
     enable_contact_blob_promotion: bool,
+    enable_probabilistic_promotion: bool,
     topology_polarity: TopologyPolarity,
     topology_thinning: TopologyThinningChoice,
     topology_thinning_scale: usize,
@@ -461,6 +470,9 @@ fn write_frame_stitch(
     }
     if enable_contact_blob_promotion {
         apply_contact_blob_corroboration(frames, &mut edges);
+    }
+    if enable_probabilistic_promotion {
+        apply_frame_probabilistic_promotion(frames, &mut edges, topology_feature_source);
     }
     apply_component_pose_ridge_flow_promotion(frames, &mut edges, acceptance_config);
     write_frame_acceptance_diagnostics(
@@ -653,6 +665,47 @@ fn apply_contact_blob_corroboration(frames: &[FrameInput], edges: &mut [MosaicEd
             edge.promotion_support = support.matches;
         }
     }
+}
+
+fn apply_frame_probabilistic_promotion(
+    frames: &[FrameInput],
+    edges: &mut [MosaicEdge],
+    source: TopologyFeatureSource,
+) {
+    let topology_evidence = frame_topology_evidence(frames, source);
+    let anchors = frame_topology_anchor_descriptors(frames, source);
+    let anchors_by_frame = frame_topology_anchors_by_frame(frames, &anchors);
+    let config = topology_promotion_config();
+    let evidence: Vec<_> = edges
+        .iter()
+        .map(|edge| {
+            let topology = topology_hypothesis_stats(
+                &topology_evidence,
+                &anchors_by_frame,
+                edge.a,
+                edge.b,
+                edge.transform_ab,
+                config,
+            );
+            let contact = contact_blob_support_summary(frames, edge.a, edge.b, edge.transform_ab);
+            EdgeEvidenceVector::from_edge(
+                edge,
+                EdgeEvidenceContext {
+                    topology_support: topology.topology_weighted_support as f64
+                        + topology.soft_hard_weighted_support,
+                    topology_anchor_support: topology.anchor_descriptor_weighted_support,
+                    contact_blob_support: contact.weighted_support,
+                    cycle_confirmed: edge.cycle_confirmed,
+                },
+            )
+        })
+        .collect();
+    apply_probabilistic_promotion(
+        edges,
+        &evidence,
+        PROBABILISTIC_PROMOTION_MIN,
+        PROBABILISTIC_PROMOTION_MAX,
+    );
 }
 
 fn contact_blob_corroboration_candidate(edge: &MosaicEdge) -> bool {

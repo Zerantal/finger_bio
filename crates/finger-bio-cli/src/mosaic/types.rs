@@ -90,6 +90,10 @@ pub struct MosaicOptions {
     /// promote near-miss descriptor geometry edges.
     #[arg(long)]
     pub(super) enable_contact_blob_promotion: bool,
+    /// Experimental: promote safe descriptor near-misses in the hand-tuned
+    /// probability band [0.45, 0.60].
+    #[arg(long)]
+    pub(super) enable_probabilistic_promotion: bool,
     /// Compatibility alias: RidgeMap topology is now the default.
     #[arg(long)]
     pub(super) use_ridgemap_topology: bool,
