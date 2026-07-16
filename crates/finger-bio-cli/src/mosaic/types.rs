@@ -96,7 +96,7 @@ pub struct MosaicOptions {
     /// Use the legacy hard topology extractor instead of RidgeMap topology.
     #[arg(long)]
     pub(super) use_legacy_topology: bool,
-    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
+    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::GuoHall)]
     pub(super) topology_thinning: TopologyThinningChoice,
     /// Deterministically permute sampled patches before stitching.
     #[arg(long)]

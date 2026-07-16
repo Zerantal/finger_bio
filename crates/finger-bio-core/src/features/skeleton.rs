@@ -184,7 +184,7 @@ enum SkeletonizationPaddingMode {
 
 #[cfg(test)]
 pub(super) fn skeletonize_binary(binary: &[bool], width: usize, height: usize) -> Vec<bool> {
-    skeletonize_binary_with_algorithm(binary, width, height, TopologyThinningAlgorithm::ZhangSuen)
+    skeletonize_binary_with_algorithm(binary, width, height, TopologyThinningAlgorithm::GuoHall)
 }
 
 pub(super) struct ScaledSkeleton {

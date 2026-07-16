@@ -358,7 +358,7 @@ mod tests {
             disable_contact_blob_promotion: false,
             use_ridgemap_topology: false,
             use_legacy_topology: false,
-            topology_thinning: TopologyThinningChoice::ZhangSuen,
+            topology_thinning: TopologyThinningChoice::GuoHall,
             patch_order_seed: None,
             min_response_pct: 75.0,
             min_coherence: 0.18,

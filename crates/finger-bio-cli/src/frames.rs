@@ -177,7 +177,7 @@ pub struct FrameStitchArgs {
     #[arg(long)]
     invert_topology_polarity: bool,
     /// Binary thinning algorithm used to reduce topology bands to skeleton courses.
-    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
+    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::GuoHall)]
     topology_thinning: TopologyThinningChoice,
     /// Legacy mode: allow enhanced frame pixels to validate descriptor matches.
     #[arg(long)]
@@ -241,7 +241,7 @@ pub struct TopologyEvalArgs {
     #[arg(long)]
     invert_topology_polarity: bool,
     /// Binary thinning algorithm used to reduce topology bands to skeleton courses.
-    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
+    #[arg(long, value_enum, default_value_t = TopologyThinningChoice::GuoHall)]
     topology_thinning: TopologyThinningChoice,
     /// Compatibility alias: RidgeMap topology is now the default.
     #[arg(long)]

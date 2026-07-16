@@ -48,7 +48,7 @@ impl Default for FeatureConfig {
             nonmax_radius: 4,
             descriptor_mode: DescriptorMode::Random,
             topology_polarity: TopologyPolarity::BrightLines,
-            topology_thinning: TopologyThinningAlgorithm::ZhangSuen,
+            topology_thinning: TopologyThinningAlgorithm::GuoHall,
             topology_thinning_scale: DEFAULT_TOPOLOGY_THINNING_SCALE,
             foreground: ForegroundConfig::default(),
         }
@@ -70,11 +70,11 @@ pub enum TopologyPolarity {
 /// Binary thinning algorithm used to reduce hard ridge bands to graph courses.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TopologyThinningAlgorithm {
-    /// Zhang-Suen thinning. This is the historical/default behavior.
-    #[default]
+    /// Zhang-Suen thinning, retained for compatibility and comparisons.
     ZhangSuen,
     /// Guo-Hall thinning. Exposed for diagnostics and comparison against
     /// Zhang-Suen on difficult near-boundary and junction cases.
+    #[default]
     GuoHall,
 }
 

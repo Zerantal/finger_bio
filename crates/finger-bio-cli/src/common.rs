@@ -35,8 +35,8 @@ pub(crate) fn descriptor_choice_name(value: DescriptorChoice) -> &'static str {
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub(crate) enum TopologyThinningChoice {
-    #[default]
     ZhangSuen,
+    #[default]
     GuoHall,
 }
 
