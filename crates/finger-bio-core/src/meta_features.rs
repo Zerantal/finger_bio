@@ -138,7 +138,7 @@ impl MetaFeatureMap {
                     directions: event
                         .directions
                         .iter()
-                        .map(|angle| (angle + pose.angle).rem_euclid(std::f64::consts::PI))
+                        .map(|angle| (angle + pose.angle).rem_euclid(std::f64::consts::TAU))
                         .collect(),
                     descriptor: None,
                 });
@@ -153,7 +153,7 @@ impl MetaFeatureMap {
                     x,
                     y,
                     angle: Some(
-                        (endpoint.outward_direction + pose.angle).rem_euclid(std::f64::consts::PI),
+                        (endpoint.outward_direction + pose.angle).rem_euclid(std::f64::consts::TAU),
                     ),
                     confidence: endpoint.confidence.clamp(0.0, 1.0),
                     topology_kind: None,
@@ -200,6 +200,16 @@ impl MetaFeatureMap {
                 cluster.x = (cluster.x * count + observation.x) / (count + 1.0);
                 cluster.y = (cluster.y * count + observation.y) / (count + 1.0);
                 cluster.confidence = cluster.confidence.max(observation.confidence);
+                if cluster.kind == MetaFeatureKind::Topology {
+                    merge_direction_set(&mut cluster.directions, &observation.directions);
+                } else if cluster.kind == MetaFeatureKind::Endpoint {
+                    if let Some(angle) = observation.angle {
+                        cluster.angle = Some(match cluster.angle {
+                            Some(existing) => circular_mean(existing, angle),
+                            None => angle,
+                        });
+                    }
+                }
                 cluster.observation_count += 1;
                 if !cluster.frames.contains(&observation.frame) {
                     cluster.frames.push(observation.frame);
@@ -227,6 +237,35 @@ impl MetaFeatureMap {
             }
         }
         clusters
+    }
+}
+
+fn circular_mean(first: f64, second: f64) -> f64 {
+    (first.sin() + second.sin())
+        .atan2(first.cos() + second.cos())
+        .rem_euclid(std::f64::consts::TAU)
+}
+
+fn angular_distance(first: f64, second: f64) -> f64 {
+    (first - second + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+fn merge_direction_set(existing: &mut [f64], incoming: &[f64]) {
+    // Arm order is not semantically stable between frames. Match each incoming
+    // arm to its nearest unused existing arm before averaging directions.
+    let mut used = vec![false; existing.len()];
+    for &direction in incoming {
+        let Some((index, _)) = existing
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used[*index])
+            .map(|(index, &candidate)| (index, angular_distance(candidate, direction).abs()))
+            .min_by(|left, right| left.1.total_cmp(&right.1))
+        else {
+            break;
+        };
+        used[index] = true;
+        existing[index] = circular_mean(existing[index], direction);
     }
 }
 
