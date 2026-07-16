@@ -256,7 +256,7 @@ pub(in crate::frames) fn write_frame_report(
     );
     report = report.replace(
         "- meta-feature-map.csv\n",
-        "- meta-feature-map.csv\n- meta-features/component-*.png\n- meta-features/index.md\n",
+        "- meta-feature-map.csv\n- meta-features/component-*/\n- meta-features/index.md\n- meta-features/index.html\n",
     );
     report = report.replace(
         "- topology-trace-junctions.csv\n- ridge-map-nodes.csv\n- ridge-map-courses.csv\n",
