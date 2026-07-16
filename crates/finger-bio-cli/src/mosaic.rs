@@ -432,7 +432,6 @@ mod tests {
             no_descriptor_visuals: false,
             descriptor_visuals: false,
             descriptor_visual_limit: 32,
-            depth_band_visuals: false,
             reproduce_command: None,
         }
     }

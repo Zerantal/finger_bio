@@ -29,13 +29,10 @@ pub(crate) fn write_frame_feature_visualizations(
     frame: &FrameInput,
     name: &str,
     output: &Path,
-    include_depth_band_visuals: bool,
     topology_feature_source: TopologyFeatureSource,
 ) -> AppResult<FrameGallery> {
     let mut tiles = vec![gallery_tile_from_gray("Raw frame", &frame.raw)];
-    if include_depth_band_visuals {
-        tiles.extend(contact_extreme_gallery_tiles(&frame.raw));
-    }
+    tiles.extend(contact_extreme_gallery_tiles(&frame.raw));
     tiles.extend([
         gallery_tile_from_gray("Gabor", &frame.topology_gabor),
         gallery_tile_from_gray("Foreground confidence", &frame.foreground),

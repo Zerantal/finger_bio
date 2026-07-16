@@ -157,7 +157,6 @@ pub(super) fn write_frame_patch_assets(
     patch_dir: &Path,
     preprocessed_dir: &Path,
     descriptor_dir: &Path,
-    include_depth_band_visuals: bool,
     topology_feature_source: super::TopologyFeatureSource,
 ) -> AppResult<()> {
     let mut galleries = Vec::with_capacity(frames.len());
@@ -178,7 +177,6 @@ pub(super) fn write_frame_patch_assets(
             frame,
             &name,
             descriptor_dir,
-            include_depth_band_visuals,
             topology_feature_source,
         )?);
     }

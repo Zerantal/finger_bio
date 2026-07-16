@@ -202,9 +202,6 @@ pub struct FrameStitchArgs {
     /// Manual overlap/transform CSV used only for evaluation reporting.
     #[arg(long)]
     ground_truth: Option<PathBuf>,
-    /// Include experimental 98th-percentile contact peak/low PNGs in descriptor galleries.
-    #[arg(long)]
-    depth_band_visuals: bool,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -349,7 +346,6 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         arguments.topology_thinning,
         crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
         arguments.ground_truth.as_deref(),
-        arguments.depth_band_visuals,
     )?;
     println!(
         "stitched {} frame(s) into {}",
@@ -385,7 +381,6 @@ fn write_frame_stitch(
     topology_thinning: TopologyThinningChoice,
     topology_thinning_scale: usize,
     ground_truth: Option<&Path>,
-    depth_band_visuals: bool,
 ) -> AppResult<()> {
     let patch_dir = output_dir.join("patches");
     let preprocessed_dir = output_dir.join("preprocessed");
@@ -501,7 +496,6 @@ fn write_frame_stitch(
         &patch_dir,
         &preprocessed_dir,
         &descriptor_dir,
-        depth_band_visuals,
         topology_feature_source,
     )?;
     write_frame_patch_corpus(output_dir, frames)?;
@@ -522,9 +516,7 @@ fn write_frame_stitch(
     write_frame_topology_anchor_descriptor_csv(output_dir, frames, topology_feature_source)?;
     write_frame_topology_anchor_pairwise_csv(output_dir, frames, &edges, topology_feature_source)?;
     write_frame_topology_pairwise_csv(output_dir, frames, &edges, topology_feature_source)?;
-    if depth_band_visuals {
-        write_frame_contact_blob_csvs(output_dir, frames, &edges)?;
-    }
+    write_frame_contact_blob_csvs(output_dir, frames, &edges)?;
     write_frame_topology_comparison_report(output_dir, frames, &edges, topology_feature_source)?;
     write_frame_hypothesis_csv(
         output_dir,

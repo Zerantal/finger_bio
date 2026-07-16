@@ -256,7 +256,7 @@ pub(in crate::frames) fn write_frame_report(
     );
     report = report.replace(
         "- ridge-course-vectors.csv\n",
-        "- ridge-course-vectors.csv\n- contact-blobs.csv (when --depth-band-visuals is provided)\n- contact-blob-stability.csv (when --depth-band-visuals is provided)\n",
+        "- ridge-course-vectors.csv\n- contact-blobs.csv\n- contact-blob-stability.csv\n",
     );
     report = report.replace(
         "- ground-truth-ridge-flow.csv (when --ground-truth is provided)\n",

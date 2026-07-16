@@ -248,9 +248,6 @@ pub struct MosaicOptions {
     pub(super) descriptor_visuals: bool,
     #[arg(long, default_value_t = 32)]
     pub(super) descriptor_visual_limit: usize,
-    /// Include experimental 98th-percentile contact peak/low PNGs in descriptor galleries.
-    #[arg(long)]
-    pub(super) depth_band_visuals: bool,
     /// Internal report-only metadata used by benchmark-generated per-run
     /// reports. This is intentionally not a CLI argument.
     #[arg(skip)]

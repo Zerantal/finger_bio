@@ -24,7 +24,6 @@ pub(super) fn write_mosaic_feature_visualizations(
             &frame,
             &patch.raw.name,
             output,
-            options.depth_band_visuals,
             topology_feature_source,
         )?);
     }
