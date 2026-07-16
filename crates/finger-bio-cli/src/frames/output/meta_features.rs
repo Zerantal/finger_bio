@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
-use finger_bio_core::{MetaFeatureMap, MosaicEdge, SimilarityTransform};
+use finger_bio_core::{MetaFeatureKind, MetaFeatureMap, MosaicEdge, SimilarityTransform};
 
 use super::*;
+use crate::image_output::save_rgb_png;
 
 pub(in crate::frames) fn write_frame_meta_feature_map_csv(
     output_dir: &Path,
@@ -56,7 +59,7 @@ pub(in crate::frames) fn write_frame_meta_feature_map_csv(
         "directions_deg",
         "descriptor_hex",
     ])?;
-    for observation in map.observations {
+    for observation in &map.observations {
         writer.write_record([
             observation.component.to_string(),
             observation.frame.to_string(),
@@ -83,5 +86,238 @@ pub(in crate::frames) fn write_frame_meta_feature_map_csv(
         ])?;
     }
     writer.flush()?;
+    write_meta_feature_overlays(output_dir, frames, poses, &map)?;
     Ok(())
+}
+
+fn write_meta_feature_overlays(
+    output_dir: &Path,
+    frames: &[FrameInput],
+    poses: &[Option<SimilarityTransform>],
+    map: &MetaFeatureMap,
+) -> AppResult<()> {
+    let overlay_dir = output_dir.join("meta-features");
+    fs::create_dir_all(&overlay_dir)?;
+    let mut by_component: BTreeMap<usize, Vec<&finger_bio_core::MetaFeatureObservation>> =
+        BTreeMap::new();
+    for observation in &map.observations {
+        by_component
+            .entry(observation.component)
+            .or_default()
+            .push(observation);
+    }
+    for (component, observations) in by_component {
+        let component_frames = observations
+            .iter()
+            .map(|observation| observation.frame)
+            .collect::<std::collections::BTreeSet<_>>();
+        let corners = component_frames.iter().flat_map(|&frame| {
+            let pose = poses[frame].unwrap_or(SimilarityTransform::IDENTITY);
+            [
+                pose.transform_point(0.0, 0.0),
+                pose.transform_point(frames[frame].raw.width() as f64, 0.0),
+                pose.transform_point(0.0, frames[frame].raw.height() as f64),
+                pose.transform_point(
+                    frames[frame].raw.width() as f64,
+                    frames[frame].raw.height() as f64,
+                ),
+            ]
+        });
+        let corner_list = corners.collect::<Vec<_>>();
+        let min_x = corner_list
+            .iter()
+            .map(|(x, _)| *x)
+            .fold(f64::INFINITY, f64::min);
+        let max_x = corner_list
+            .iter()
+            .map(|(x, _)| *x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_y = corner_list
+            .iter()
+            .map(|(_, y)| *y)
+            .fold(f64::INFINITY, f64::min);
+        let max_y = corner_list
+            .iter()
+            .map(|(_, y)| *y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let padding = 12.0;
+        let width = (max_x - min_x + padding * 2.0).ceil().max(1.0) as usize;
+        let height = (max_y - min_y + padding * 2.0).ceil().max(1.0) as usize;
+        let mut background = vec![255; width * height * 3];
+        for &frame in &component_frames {
+            let pose = poses[frame].unwrap_or(SimilarityTransform::IDENTITY);
+            let image = &frames[frame].raw;
+            let rotated = rotate(image, pose.angle.to_degrees());
+            let offset_x = (pose.tx - min_x + padding).round() as isize;
+            let offset_y = (pose.ty - min_y + padding).round() as isize;
+            for y in 0..image.height() {
+                for x in 0..image.width() {
+                    let Some(value) = rotated[y * image.width() + x] else {
+                        continue;
+                    };
+                    let canvas_x = offset_x + x as isize;
+                    let canvas_y = offset_y + y as isize;
+                    if canvas_x < 0
+                        || canvas_y < 0
+                        || canvas_x >= width as isize
+                        || canvas_y >= height as isize
+                    {
+                        continue;
+                    }
+                    let index = (canvas_y as usize * width + canvas_x as usize) * 3;
+                    background[index..index + 3].fill(value);
+                }
+            }
+        }
+        let annotations_for = |kind: MetaFeatureKind| {
+            observations
+                .iter()
+                .filter(move |observation| observation.kind == kind)
+                .flat_map(|observation| {
+                    let x = observation.x - min_x + padding;
+                    let y = observation.y - min_y + padding;
+                    let (color, radius) = match observation.kind {
+                        MetaFeatureKind::Descriptor => {
+                            (crate::frames::visuals::palette::KEYPOINT, 1.5)
+                        }
+                        MetaFeatureKind::Topology => {
+                            (topology_color(observation.topology_kind), 2.5)
+                        }
+                        MetaFeatureKind::Endpoint => {
+                            (endpoint_color(observation.endpoint_class), 2.0)
+                        }
+                    };
+                    let mut items = vec![GalleryAnnotation::FilledCircle {
+                        x,
+                        y,
+                        radius,
+                        color,
+                    }];
+                    if let Some(angle) = observation.angle {
+                        let length = if observation.kind == MetaFeatureKind::Descriptor {
+                            4.0
+                        } else {
+                            6.0
+                        };
+                        items.push(GalleryAnnotation::Line {
+                            x0: x,
+                            y0: y,
+                            x1: x + length * angle.cos(),
+                            y1: y + length * angle.sin(),
+                            color,
+                            width: 1,
+                        });
+                    }
+                    items
+                })
+                .collect::<Vec<_>>()
+        };
+        let descriptor_annotations = annotations_for(MetaFeatureKind::Descriptor);
+        let mut topology_annotations = annotations_for(MetaFeatureKind::Topology);
+        topology_annotations.extend(annotations_for(MetaFeatureKind::Endpoint));
+        for &frame in &component_frames {
+            let pose = poses[frame].unwrap_or(SimilarityTransform::IDENTITY);
+            for vector in ridge_course_vectors(&frames[frame]) {
+                let (global_x, global_y) = pose.transform_point(vector.x, vector.y);
+                let x = global_x - min_x + padding;
+                let y = global_y - min_y + padding;
+                let angle = vector.angle + pose.angle;
+                topology_annotations.push(GalleryAnnotation::Line {
+                    x0: x,
+                    y0: y,
+                    x1: x + 5.0 * angle.cos(),
+                    y1: y + 5.0 * angle.sin(),
+                    color: crate::frames::visuals::palette::RIDGE_COURSE,
+                    width: 1,
+                });
+            }
+        }
+        let descriptor_tile = GalleryTile {
+            caption: "Meta-feature descriptors",
+            width,
+            height,
+            pixels: background,
+            annotations: descriptor_annotations,
+            legend: vec![LegendEntry::new(
+                crate::frames::visuals::palette::KEYPOINT,
+                "descriptor",
+            )],
+        };
+        let topology_tile = GalleryTile {
+            caption: "Meta-feature topology",
+            width,
+            height,
+            pixels: descriptor_tile.pixels.clone(),
+            annotations: topology_annotations,
+            legend: vec![
+                LegendEntry::new(crate::frames::visuals::palette::BIFURCATION, "topology"),
+                LegendEntry::new(crate::frames::visuals::palette::ENDING, "endpoint"),
+                LegendEntry::new(
+                    crate::frames::visuals::palette::RIDGE_COURSE,
+                    "ridge course vector",
+                ),
+            ],
+        };
+        let (rendered_width, rendered_height, pixels) = render_gallery_tile(&descriptor_tile, 4);
+        save_rgb_png(
+            &overlay_dir.join(format!("component-{component:03}-descriptors.png")),
+            rendered_width,
+            rendered_height,
+            &pixels,
+        )?;
+        let (rendered_width, rendered_height, pixels) = render_gallery_tile(&topology_tile, 4);
+        save_rgb_png(
+            &overlay_dir.join(format!("component-{component:03}-topology.png")),
+            rendered_width,
+            rendered_height,
+            &pixels,
+        )?;
+    }
+    let mut index = String::from(
+        "# Meta-feature overlays\n\n<span style=\"color: rgb(255, 196, 64);\">■</span> descriptor keypoint<br><span style=\"color: rgb(244, 63, 94);\">■</span> bifurcation<br><span style=\"color: rgb(251, 146, 60);\">■</span> spur<br><span style=\"color: rgb(74, 222, 128);\">■</span> gap<br><span style=\"color: rgb(34, 211, 238);\">■</span> ordinary endpoint<br><span style=\"color: rgb(96, 165, 250);\">■</span> border-truncated endpoint<br><span style=\"color: rgb(232, 121, 249);\">■</span> uncertainty-truncated endpoint<br><span style=\"color: rgb(16, 185, 129);\">■</span> ridge course vector\n\nLines show transformed orientation.\n\n",
+    );
+    let mut component_frames = BTreeMap::<usize, std::collections::BTreeSet<usize>>::new();
+    for observation in &map.observations {
+        component_frames
+            .entry(observation.component)
+            .or_default()
+            .insert(observation.frame);
+    }
+    for (component, frames_in_component) in component_frames {
+        index.push_str(&format!("## Component {component:03}\n\n"));
+        index.push_str("Patches: ");
+        index.push_str(
+            &frames_in_component
+                .iter()
+                .map(|frame| frame_name(*frame))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        index.push_str("\n\n");
+        index.push_str(&format!(
+            "### Descriptor keypoints\n\n![component {component:03} descriptors](component-{component:03}-descriptors.png)\n\n"
+        ));
+        index.push_str(&format!(
+            "### Topology and ridge courses\n\n![component {component:03} topology](component-{component:03}-topology.png)\n\n"
+        ));
+    }
+    fs::write(overlay_dir.join("index.md"), index)?;
+    Ok(())
+}
+
+fn topology_color(kind: Option<&str>) -> [u8; 3] {
+    match kind {
+        Some("bifurcation") => crate::frames::visuals::palette::BIFURCATION,
+        Some("spur") => crate::frames::visuals::palette::SPUR,
+        Some("gap") => crate::frames::visuals::palette::GAP,
+        _ => crate::frames::visuals::palette::ENDING,
+    }
+}
+
+fn endpoint_color(class: Option<&str>) -> [u8; 3] {
+    match class {
+        Some("border_truncated") => crate::frames::visuals::palette::ENDPOINT_BORDER,
+        Some("uncertainty_truncated") => crate::frames::visuals::palette::ENDPOINT_UNCERTAIN,
+        _ => crate::frames::visuals::palette::ENDING,
+    }
 }

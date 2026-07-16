@@ -66,6 +66,7 @@ use ridge_courses::*;
 pub use topology_eval::run_topology_eval_command;
 pub use verify::{FrameVerifyArgs, run_frame_verify_command};
 pub(crate) use visuals::{
+    GalleryAnnotation, GalleryTile, LegendEntry, render_gallery_tile,
     write_descriptor_flow_markdown, write_descriptor_index_markdown,
     write_frame_feature_visualizations,
 };

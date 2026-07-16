@@ -11,13 +11,13 @@ mod drawing;
 mod flow;
 mod gallery;
 mod markdown;
-mod palette;
+pub(crate) mod palette;
 
 use annotations::*;
 use depth_bands::contact_extreme_gallery_tiles;
 use descriptors::descriptor_gallery_tiles;
 use drawing::*;
-pub(super) use gallery::{
+pub(crate) use gallery::{
     FrameGallery, GalleryAnnotation, GalleryAsset, GalleryTile, LegendEntry,
     gallery_tile_from_gray, gallery_tile_from_rgb, gallery_tile_from_rgb_with_annotations,
     gallery_tile_with_annotations, render_gallery_tile, write_frame_gallery_assets,

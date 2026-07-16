@@ -85,7 +85,7 @@ pub(crate) struct LegendEntry {
 }
 
 impl LegendEntry {
-    pub(super) fn new(color: [u8; 3], label: &'static str) -> Self {
+    pub(crate) fn new(color: [u8; 3], label: &'static str) -> Self {
         Self { color, label }
     }
 }

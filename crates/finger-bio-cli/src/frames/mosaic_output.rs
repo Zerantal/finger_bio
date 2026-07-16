@@ -3,13 +3,16 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use finger_bio_core::{GrayImage, sample_bilinear_u8_checked};
+use finger_bio_core::{GrayImage, clamp_u8, sample_bilinear_clamped};
 
 use super::coverage::Placement;
 use super::*;
 
 pub(super) fn rotate(image: &GrayImage, angle_degrees: f64) -> Vec<Option<u8>> {
-    rotate_scaled_nearest(image, angle_degrees, 1)
+    // Diagnostic masks and meta-feature backgrounds should use the same
+    // interpolated path as the mosaic renderer, rather than native-resolution
+    // nearest-neighbour rotation.
+    rotate_scaled_bilinear(image, angle_degrees, 1)
 }
 
 fn rotate_scaled_nearest(image: &GrayImage, angle_degrees: f64, scale: usize) -> Vec<Option<u8>> {
@@ -61,7 +64,11 @@ fn rotate_scaled_bilinear(image: &GrayImage, angle_degrees: f64, scale: usize) -
             let xx = scaled_output_coordinate(x, scale) - cx;
             let sx = cosine * xx + sine * yy + cx;
             let sy = -sine * xx + cosine * yy + cy;
-            output[y * out_width + x] = sample_bilinear_u8_checked(image, sx, sy);
+            // Rotated samples frequently land just outside the source bounds
+            // at the frame corners. Clamp them to the edge rather than
+            // returning a transparent hole that becomes an artifact during
+            // compositing.
+            output[y * out_width + x] = Some(clamp_u8(sample_bilinear_clamped(image, sx, sy)));
         }
     }
     output

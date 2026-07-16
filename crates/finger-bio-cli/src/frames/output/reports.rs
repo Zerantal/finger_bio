@@ -252,6 +252,10 @@ pub(in crate::frames) fn write_frame_report(
     );
     report = report.replace("- patches.csv\n", "- patches.csv\n- meta-feature-map.csv\n");
     report = report.replace(
+        "- meta-feature-map.csv\n",
+        "- meta-feature-map.csv\n- meta-features/component-*.png\n- meta-features/index.md\n",
+    );
+    report = report.replace(
         "- topology-trace-junctions.csv\n- ridge-map-nodes.csv\n- ridge-map-courses.csv\n",
         "- topology-trace-junctions.csv\n- ridge-map-nodes.csv\n- ridge-map-courses.csv\n- topology-anchor-descriptors.csv\n- topology-anchor-pairwise.csv\n- topology-comparison.csv\n- topology-comparison.md\n",
     );
