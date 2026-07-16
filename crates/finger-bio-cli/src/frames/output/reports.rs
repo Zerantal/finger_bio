@@ -250,7 +250,10 @@ pub(in crate::frames) fn write_frame_report(
         "- hypothesis-inliers.csv\n",
         "- hypothesis-inliers.csv\n- topology-hypothesis-summary.csv\n- hypothesis-soft-matches.csv\n- hypothesis-soft-hard-matches.csv\n- hypothesis-endpoint-matches.csv\n- hypothesis-anchor-descriptor-matches.csv\n",
     );
-    report = report.replace("- patches.csv\n", "- patches.csv\n- meta-feature-map.csv\n");
+    report = report.replace(
+        "- patches.csv\n",
+        "- patches.csv\n- meta-feature-map.csv\n- meta-feature-clusters.csv\n",
+    );
     report = report.replace(
         "- meta-feature-map.csv\n",
         "- meta-feature-map.csv\n- meta-features/component-*.png\n- meta-features/index.md\n",

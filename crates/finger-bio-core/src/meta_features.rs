@@ -39,13 +39,30 @@ pub struct MetaFeatureObservation {
     pub confidence: f64,
     pub topology_kind: Option<&'static str>,
     pub endpoint_class: Option<&'static str>,
-    pub directions: Vec<f64>,
     pub descriptor: Option<BinaryDescriptor>,
+    pub directions: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MetaFeatureMap {
     pub observations: Vec<MetaFeatureObservation>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MetaFeatureCluster {
+    pub component: usize,
+    pub cluster_id: usize,
+    pub kind: MetaFeatureKind,
+    pub x: f64,
+    pub y: f64,
+    pub angle: Option<f64>,
+    pub confidence: f64,
+    pub observation_count: usize,
+    pub frame_count: usize,
+    pub frames: Vec<usize>,
+    pub topology_kind: Option<&'static str>,
+    pub endpoint_class: Option<&'static str>,
+    pub descriptor: Option<BinaryDescriptor>,
 }
 
 impl MetaFeatureMap {
@@ -151,4 +168,77 @@ impl MetaFeatureMap {
         }
         Self { observations }
     }
+
+    /// Merge compatible observations into conservative meta-features.
+    #[must_use]
+    pub fn clusters(
+        &self,
+        position_radius: f64,
+        descriptor_hamming: usize,
+    ) -> Vec<MetaFeatureCluster> {
+        let mut clusters = Vec::<MetaFeatureCluster>::new();
+        for observation in &self.observations {
+            // A boundary exit is a property of the frame crop, not a stable
+            // fingerprint feature. Preserve it in `observations`, but never
+            // promote it into the reusable merged meta-feature map.
+            if observation.endpoint_class == Some("border_truncated") {
+                continue;
+            }
+            let candidate = clusters.iter().position(|cluster| {
+                cluster.component == observation.component
+                    && cluster.kind == observation.kind
+                    && cluster.topology_kind == observation.topology_kind
+                    && cluster.endpoint_class == observation.endpoint_class
+                    && (cluster.x - observation.x).hypot(cluster.y - observation.y)
+                        <= position_radius
+                    && descriptor_compatible(cluster, observation, descriptor_hamming)
+            });
+            if let Some(index) = candidate {
+                let cluster = &mut clusters[index];
+                let count = cluster.observation_count as f64;
+                cluster.x = (cluster.x * count + observation.x) / (count + 1.0);
+                cluster.y = (cluster.y * count + observation.y) / (count + 1.0);
+                cluster.confidence = cluster.confidence.max(observation.confidence);
+                cluster.observation_count += 1;
+                if !cluster.frames.contains(&observation.frame) {
+                    cluster.frames.push(observation.frame);
+                    cluster.frames.sort_unstable();
+                }
+                cluster.frame_count = cluster.frames.len();
+            } else {
+                let cluster_id = clusters.len();
+                clusters.push(MetaFeatureCluster {
+                    component: observation.component,
+                    cluster_id,
+                    kind: observation.kind,
+                    x: observation.x,
+                    y: observation.y,
+                    angle: observation.angle,
+                    confidence: observation.confidence,
+                    observation_count: 1,
+                    frame_count: 1,
+                    frames: vec![observation.frame],
+                    topology_kind: observation.topology_kind,
+                    endpoint_class: observation.endpoint_class,
+                    descriptor: observation.descriptor.clone(),
+                });
+            }
+        }
+        clusters
+    }
+}
+
+fn descriptor_compatible(
+    cluster: &MetaFeatureCluster,
+    observation: &MetaFeatureObservation,
+    max_hamming: usize,
+) -> bool {
+    if cluster.kind != MetaFeatureKind::Descriptor {
+        return true;
+    }
+    cluster
+        .descriptor
+        .as_ref()
+        .zip(observation.descriptor.as_ref())
+        .is_some_and(|(left, right)| left.hamming_distance(right) <= max_hamming)
 }

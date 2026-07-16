@@ -42,7 +42,9 @@ pub use matching::{
     neighbor_consistency, patch_overlap_ratio, ransac_similarity, spectral_distance,
     transform_residuals,
 };
-pub use meta_features::{MetaFeatureKind, MetaFeatureMap, MetaFeatureObservation};
+pub use meta_features::{
+    MetaFeatureCluster, MetaFeatureKind, MetaFeatureMap, MetaFeatureObservation,
+};
 pub use placement::{
     ExpansionPrediction, PoseLayoutConfig, best_prediction_cluster, build_mosaic_poses,
     cluster_failure_reasons, cluster_score, edge_failure_reasons, mean_prediction_pose,
