@@ -20,7 +20,7 @@ pub(super) fn feature_annotations(features: &[Feature]) -> Vec<GalleryAnnotation
         .collect()
 }
 
-pub(super) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<GalleryAnnotation> {
+pub(crate) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<GalleryAnnotation> {
     let mut annotations = Vec::new();
     for endpoint in endpoints {
         let color = match endpoint.class {
@@ -60,7 +60,7 @@ pub(super) fn endpoint_annotations(endpoints: &[RidgeTopologyEndpoint]) -> Vec<G
     annotations
 }
 
-pub(super) fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<GalleryAnnotation> {
+pub(crate) fn topology_annotations(events: &[RidgeTopologyEvent]) -> Vec<GalleryAnnotation> {
     let mut annotations = Vec::new();
     for event in events {
         let color = match event.kind {

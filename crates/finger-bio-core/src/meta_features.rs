@@ -63,6 +63,7 @@ pub struct MetaFeatureCluster {
     pub topology_kind: Option<&'static str>,
     pub endpoint_class: Option<&'static str>,
     pub descriptor: Option<BinaryDescriptor>,
+    pub directions: Vec<f64>,
 }
 
 impl MetaFeatureMap {
@@ -221,6 +222,7 @@ impl MetaFeatureMap {
                     topology_kind: observation.topology_kind,
                     endpoint_class: observation.endpoint_class,
                     descriptor: observation.descriptor.clone(),
+                    directions: observation.directions.clone(),
                 });
             }
         }

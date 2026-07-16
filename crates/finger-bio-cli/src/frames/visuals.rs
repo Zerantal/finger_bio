@@ -14,6 +14,7 @@ mod markdown;
 pub(crate) mod palette;
 
 use annotations::*;
+pub(crate) use annotations::{endpoint_annotations, topology_annotations};
 use depth_bands::contact_extreme_gallery_tiles;
 use descriptors::descriptor_gallery_tiles;
 use drawing::*;

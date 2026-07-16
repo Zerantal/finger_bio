@@ -215,34 +215,21 @@ fn write_meta_feature_overlays(
                 .flat_map(|observation| {
                     let x = observation.x - min_x + padding;
                     let y = observation.y - min_y + padding;
-                    let (color, radius) = match observation.kind {
-                        MetaFeatureKind::Descriptor => {
-                            (crate::frames::visuals::palette::KEYPOINT, 1.5)
-                        }
-                        MetaFeatureKind::Topology => {
-                            (topology_color(observation.topology_kind), 2.5)
-                        }
-                        MetaFeatureKind::Endpoint => {
-                            (endpoint_color(observation.endpoint_class), 2.0)
-                        }
-                    };
+                    let color = crate::frames::visuals::palette::KEYPOINT;
+                    let radius = 1.5;
                     let mut items = vec![GalleryAnnotation::FilledCircle {
                         x,
                         y,
                         radius,
                         color,
                     }];
-                    if let Some(angle) = observation.angle {
-                        let length = if observation.kind == MetaFeatureKind::Descriptor {
-                            4.0
-                        } else {
-                            6.0
-                        };
+                    let directions = observation.angle.into_iter().collect::<Vec<_>>();
+                    for angle in directions {
                         items.push(GalleryAnnotation::Line {
                             x0: x,
                             y0: y,
-                            x1: x + length * angle.cos(),
-                            y1: y + length * angle.sin(),
+                            x1: x + 4.0 * angle.cos(),
+                            y1: y + 4.0 * angle.sin(),
                             color,
                             width: 1,
                         });
@@ -252,8 +239,8 @@ fn write_meta_feature_overlays(
                 .collect::<Vec<_>>()
         };
         let descriptor_annotations = annotations_for(MetaFeatureKind::Descriptor);
-        let mut topology_annotations = annotations_for(MetaFeatureKind::Topology);
-        topology_annotations.extend(annotations_for(MetaFeatureKind::Endpoint));
+        let mut topology_overlay_annotations =
+            topology_observation_annotations(&observations, min_x, min_y, padding);
         let mut ridge_course_annotations = Vec::new();
         for &frame in &component_frames {
             let pose = poses[frame].unwrap_or(SimilarityTransform::IDENTITY);
@@ -270,7 +257,7 @@ fn write_meta_feature_overlays(
                     color: crate::frames::visuals::palette::RIDGE_COURSE,
                     width: 1,
                 };
-                topology_annotations.push(annotation.clone());
+                topology_overlay_annotations.push(annotation.clone());
                 ridge_course_annotations.push(annotation);
             }
         }
@@ -290,7 +277,7 @@ fn write_meta_feature_overlays(
             width,
             height,
             pixels: descriptor_tile.pixels.clone(),
-            annotations: topology_annotations,
+            annotations: topology_overlay_annotations,
             legend: vec![
                 LegendEntry::new(crate::frames::visuals::palette::BIFURCATION, "topology"),
                 LegendEntry::new(crate::frames::visuals::palette::ENDING, "endpoint"),
@@ -301,33 +288,43 @@ fn write_meta_feature_overlays(
             ],
         };
         let mut combined_annotations = ridge_course_annotations;
+        let mut merged_events = Vec::new();
+        let mut merged_endpoints = Vec::new();
         for cluster in map.clusters(4.0, 64).into_iter().filter(|cluster| {
             cluster.component == component && cluster.kind != MetaFeatureKind::Descriptor
         }) {
-            let x = cluster.x - min_x + padding;
-            let y = cluster.y - min_y + padding;
-            let color = match cluster.kind {
-                MetaFeatureKind::Topology => topology_color(cluster.topology_kind),
-                MetaFeatureKind::Endpoint => endpoint_color(cluster.endpoint_class),
-                MetaFeatureKind::Descriptor => unreachable!(),
-            };
-            combined_annotations.push(GalleryAnnotation::FilledCircle {
-                x,
-                y,
-                radius: 2.5,
-                color,
-            });
-            if let Some(angle) = cluster.angle {
-                combined_annotations.push(GalleryAnnotation::Line {
-                    x0: x,
-                    y0: y,
-                    x1: x + 6.0 * angle.cos(),
-                    y1: y + 6.0 * angle.sin(),
-                    color,
-                    width: 1,
+            if cluster.kind == MetaFeatureKind::Topology {
+                merged_events.push(RidgeTopologyEvent {
+                    kind: match cluster.topology_kind {
+                        Some("bifurcation") => RidgeTopologyKind::Bifurcation,
+                        Some("spur") => RidgeTopologyKind::Spur,
+                        Some("gap") => RidgeTopologyKind::Gap,
+                        _ => RidgeTopologyKind::Ending,
+                    },
+                    x: cluster.x - min_x + padding,
+                    y: cluster.y - min_y + padding,
+                    other_x: None,
+                    other_y: None,
+                    confidence: cluster.confidence,
+                    boundary_distance: 0.0,
+                    directions: cluster.directions.clone(),
+                    gap_length: None,
+                });
+            } else {
+                merged_endpoints.push(RidgeTopologyEndpoint {
+                    x: cluster.x - min_x + padding,
+                    y: cluster.y - min_y + padding,
+                    outward_direction: cluster.angle.unwrap_or(0.0),
+                    confidence: cluster.confidence,
+                    class: match cluster.endpoint_class {
+                        Some("uncertainty_truncated") => RidgeEndpointClass::UncertaintyTruncated,
+                        _ => RidgeEndpointClass::Ordinary,
+                    },
                 });
             }
         }
+        combined_annotations.extend(topology_annotations(&merged_events));
+        combined_annotations.extend(endpoint_annotations(&merged_endpoints));
         let combined_tile = GalleryTile {
             caption: "Meta-feature map",
             width,
@@ -403,19 +400,48 @@ fn write_meta_feature_overlays(
     Ok(())
 }
 
-fn topology_color(kind: Option<&str>) -> [u8; 3] {
-    match kind {
-        Some("bifurcation") => crate::frames::visuals::palette::BIFURCATION,
-        Some("spur") => crate::frames::visuals::palette::SPUR,
-        Some("gap") => crate::frames::visuals::palette::GAP,
-        _ => crate::frames::visuals::palette::ENDING,
-    }
-}
-
-fn endpoint_color(class: Option<&str>) -> [u8; 3] {
-    match class {
-        Some("border_truncated") => crate::frames::visuals::palette::ENDPOINT_BORDER,
-        Some("uncertainty_truncated") => crate::frames::visuals::palette::ENDPOINT_UNCERTAIN,
-        _ => crate::frames::visuals::palette::ENDING,
-    }
+fn topology_observation_annotations(
+    observations: &[&finger_bio_core::MetaFeatureObservation],
+    min_x: f64,
+    min_y: f64,
+    padding: f64,
+) -> Vec<GalleryAnnotation> {
+    let events = observations
+        .iter()
+        .filter(|observation| observation.kind == MetaFeatureKind::Topology)
+        .map(|observation| RidgeTopologyEvent {
+            kind: match observation.topology_kind {
+                Some("bifurcation") => RidgeTopologyKind::Bifurcation,
+                Some("spur") => RidgeTopologyKind::Spur,
+                Some("gap") => RidgeTopologyKind::Gap,
+                _ => RidgeTopologyKind::Ending,
+            },
+            x: observation.x - min_x + padding,
+            y: observation.y - min_y + padding,
+            other_x: None,
+            other_y: None,
+            confidence: observation.confidence,
+            boundary_distance: 0.0,
+            directions: observation.directions.clone(),
+            gap_length: None,
+        })
+        .collect::<Vec<_>>();
+    let endpoints = observations
+        .iter()
+        .filter(|observation| observation.kind == MetaFeatureKind::Endpoint)
+        .map(|observation| RidgeTopologyEndpoint {
+            x: observation.x - min_x + padding,
+            y: observation.y - min_y + padding,
+            outward_direction: observation.angle.unwrap_or(0.0),
+            confidence: observation.confidence,
+            class: match observation.endpoint_class {
+                Some("border_truncated") => RidgeEndpointClass::BorderTruncated,
+                Some("uncertainty_truncated") => RidgeEndpointClass::UncertaintyTruncated,
+                _ => RidgeEndpointClass::Ordinary,
+            },
+        })
+        .collect::<Vec<_>>();
+    let mut annotations = topology_annotations(&events);
+    annotations.extend(endpoint_annotations(&endpoints));
+    annotations
 }
