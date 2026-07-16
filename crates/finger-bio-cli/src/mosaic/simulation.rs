@@ -231,7 +231,7 @@ fn feature_config(options: &MosaicOptions) -> FeatureConfig {
         descriptor_mode: options.descriptor_mode.into(),
         topology_polarity: Default::default(),
         topology_thinning: options.topology_thinning.into(),
-        topology_thinning_scale: options.topology_thinning_scale,
+        topology_thinning_scale: crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
         foreground: ForegroundConfig {
             enabled: !options.no_foreground_mask,
             ridge_filter: !options.no_ridge_foreground,

@@ -10,6 +10,8 @@ pub(crate) type AppResult<T> = Result<T, AppError>;
 
 pub(crate) const CONTACT_BLOB_MIN_AREA: usize = 4;
 pub(crate) const CONTACT_BLOB_MAX_PER_MASK: usize = 4;
+/// Native upscale factor used before topology thinning.
+pub(crate) use finger_bio_core::DEFAULT_TOPOLOGY_THINNING_SCALE;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub(crate) enum DescriptorChoice {
@@ -75,7 +77,6 @@ pub(crate) struct FrameFeatureOptions {
     pub(crate) ridge_foreground: bool,
     pub(crate) topology_polarity: TopologyPolarity,
     pub(crate) topology_thinning: TopologyThinningChoice,
-    pub(crate) topology_thinning_scale: usize,
 }
 
 pub(crate) fn feature_config_for_descriptor(descriptor_mode: DescriptorChoice) -> FeatureConfig {
@@ -97,7 +98,7 @@ pub(crate) fn frame_feature_config(
         descriptor_mode: descriptor_mode.into(),
         topology_polarity: options.topology_polarity,
         topology_thinning: options.topology_thinning.into(),
-        topology_thinning_scale: options.topology_thinning_scale,
+        topology_thinning_scale: DEFAULT_TOPOLOGY_THINNING_SCALE,
         foreground: ForegroundConfig {
             ridge_filter: options.ridge_foreground,
             ..ForegroundConfig::default()

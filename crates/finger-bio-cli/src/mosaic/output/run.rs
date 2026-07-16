@@ -185,7 +185,7 @@ pub(in crate::mosaic) fn write_report(
             "ridgemap"
         },
         topology_thinning_choice_name(options.topology_thinning),
-        options.topology_thinning_scale,
+        crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
         result.edges.iter().filter(|edge| edge.provisional).count(),
         result
             .edges

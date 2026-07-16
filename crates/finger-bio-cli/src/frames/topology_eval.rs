@@ -71,7 +71,6 @@ pub fn run_topology_eval_command(arguments: &TopologyEvalArgs) -> AppResult<()> 
                 ridge_foreground: arguments.ridge_foreground,
                 topology_polarity,
                 topology_thinning: arguments.topology_thinning,
-                topology_thinning_scale: arguments.topology_thinning_scale,
             },
         ),
     )?;
@@ -86,7 +85,7 @@ pub fn run_topology_eval_command(arguments: &TopologyEvalArgs) -> AppResult<()> 
         &frame_paths,
         topology_polarity,
         arguments.topology_thinning,
-        arguments.topology_thinning_scale,
+        crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
         topology_feature_source,
         &results,
     )?;

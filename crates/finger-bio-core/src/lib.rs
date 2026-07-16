@@ -17,9 +17,9 @@ pub mod topology_match;
 pub mod verification;
 
 pub use features::{
-    BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
-    ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
-    RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
+    BinaryDescriptor, DEFAULT_TOPOLOGY_THINNING_SCALE, DescriptorMode, Feature, FeatureConfig,
+    FeatureError, FeatureExtraction, ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint,
+    RidgeTopologyEvent, RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
     TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPolarity,
     TopologyThinningAlgorithm, extract_features,
 };

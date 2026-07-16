@@ -98,8 +98,6 @@ pub struct MosaicOptions {
     pub(super) use_legacy_topology: bool,
     #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
     pub(super) topology_thinning: TopologyThinningChoice,
-    #[arg(long, default_value_t = 1)]
-    pub(super) topology_thinning_scale: usize,
     /// Deterministically permute sampled patches before stitching.
     #[arg(long)]
     pub(super) patch_order_seed: Option<u64>,

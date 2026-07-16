@@ -31,9 +31,9 @@ use topology::*;
 #[cfg(test)]
 use topology_junctions::*;
 pub use types::{
-    BinaryDescriptor, DescriptorMode, Feature, FeatureConfig, FeatureError, FeatureExtraction,
-    ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint, RidgeTopologyEvent,
-    RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
+    BinaryDescriptor, DEFAULT_TOPOLOGY_THINNING_SCALE, DescriptorMode, Feature, FeatureConfig,
+    FeatureError, FeatureExtraction, ForegroundConfig, RidgeEndpointClass, RidgeTopologyEndpoint,
+    RidgeTopologyEvent, RidgeTopologyKind, SoftTopologyEvent, SoftTopologyKind, TopologyExtraction,
     TopologyJunctionRejection, TopologyJunctionRejectionReason, TopologyPolarity,
     TopologyThinningAlgorithm,
 };

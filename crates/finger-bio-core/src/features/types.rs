@@ -4,6 +4,9 @@ use std::fmt;
 use crate::preprocess::PreprocessError;
 use crate::{GrayImage, RidgeMap};
 
+/// Fixed nearest-neighbour scale applied before topology thinning.
+pub const DEFAULT_TOPOLOGY_THINNING_SCALE: usize = 4;
+
 /// The local binary descriptor construction strategy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DescriptorMode {
@@ -46,7 +49,7 @@ impl Default for FeatureConfig {
             descriptor_mode: DescriptorMode::Random,
             topology_polarity: TopologyPolarity::BrightLines,
             topology_thinning: TopologyThinningAlgorithm::ZhangSuen,
-            topology_thinning_scale: 1,
+            topology_thinning_scale: DEFAULT_TOPOLOGY_THINNING_SCALE,
             foreground: ForegroundConfig::default(),
         }
     }

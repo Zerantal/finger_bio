@@ -179,9 +179,6 @@ pub struct FrameStitchArgs {
     /// Binary thinning algorithm used to reduce topology bands to skeleton courses.
     #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
     topology_thinning: TopologyThinningChoice,
-    /// Nearest-neighbour scale factor applied before topology thinning.
-    #[arg(long, default_value_t = 1)]
-    topology_thinning_scale: usize,
     /// Legacy mode: allow enhanced frame pixels to validate descriptor matches.
     #[arg(long)]
     image_assisted: bool,
@@ -246,9 +243,6 @@ pub struct TopologyEvalArgs {
     /// Binary thinning algorithm used to reduce topology bands to skeleton courses.
     #[arg(long, value_enum, default_value_t = TopologyThinningChoice::ZhangSuen)]
     topology_thinning: TopologyThinningChoice,
-    /// Nearest-neighbour scale factor applied before topology thinning.
-    #[arg(long, default_value_t = 1)]
-    topology_thinning_scale: usize,
     /// Compatibility alias: RidgeMap topology is now the default.
     #[arg(long)]
     use_ridgemap_topology: bool,
@@ -331,7 +325,6 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
                 ridge_foreground: arguments.ridge_foreground,
                 topology_polarity,
                 topology_thinning: arguments.topology_thinning,
-                topology_thinning_scale: arguments.topology_thinning_scale,
             },
         ),
     )?;
@@ -354,7 +347,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         arguments.enable_contact_blob_promotion,
         topology_polarity,
         arguments.topology_thinning,
-        arguments.topology_thinning_scale,
+        crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
         arguments.ground_truth.as_deref(),
         arguments.depth_band_visuals,
     )?;

@@ -64,7 +64,6 @@ pub fn run_frame_verify_command(arguments: &FrameVerifyArgs) -> AppResult<()> {
             ridge_foreground: arguments.ridge_foreground,
             topology_polarity: TopologyPolarity::BrightLines,
             topology_thinning: Default::default(),
-            topology_thinning_scale: 1,
         },
     );
     let enrollment_paths = discover_frame_paths(std::slice::from_ref(&arguments.enrollment))?;

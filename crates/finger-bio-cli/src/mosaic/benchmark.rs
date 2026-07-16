@@ -367,11 +367,6 @@ fn push_mosaic_options(tokens: &mut Vec<String>, options: &MosaicOptions) {
         "--topology-thinning",
         topology_thinning_choice_name(options.topology_thinning),
     );
-    push_option(
-        tokens,
-        "--topology-thinning-scale",
-        options.topology_thinning_scale,
-    );
     if let Some(patch_order_seed) = options.patch_order_seed {
         push_option(tokens, "--patch-order-seed", patch_order_seed);
     }

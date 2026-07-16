@@ -349,7 +349,7 @@ fn benchmark_case_report(cases: &[BenchmarkCase]) -> String {
                     "ridgemap"
                 },
                 topology_thinning_choice_name(case.options.topology_thinning),
-                case.options.topology_thinning_scale,
+                crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
                 case.options
                     .patches
                     .map_or_else(String::new, |value| value.to_string()),
