@@ -500,6 +500,7 @@ fn write_frame_stitch(
     )?;
     write_frame_patch_corpus(output_dir, frames)?;
     write_frame_patches_csv(output_dir, frames, &poses, &edges)?;
+    write_frame_meta_feature_map_csv(output_dir, frames, &poses, &edges, topology_feature_source)?;
     write_frame_pairwise_csv(output_dir, frames, &edges)?;
     write_frame_topology_csv(output_dir, frames)?;
     write_frame_topology_endpoint_csv(output_dir, frames)?;

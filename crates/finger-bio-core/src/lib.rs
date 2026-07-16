@@ -9,6 +9,7 @@ pub mod graph;
 pub mod image;
 pub mod image_sampling;
 pub mod matching;
+pub mod meta_features;
 pub mod placement;
 pub mod preprocess;
 pub mod ridge_map;
@@ -41,6 +42,7 @@ pub use matching::{
     neighbor_consistency, patch_overlap_ratio, ransac_similarity, spectral_distance,
     transform_residuals,
 };
+pub use meta_features::{MetaFeatureKind, MetaFeatureMap, MetaFeatureObservation};
 pub use placement::{
     ExpansionPrediction, PoseLayoutConfig, best_prediction_cluster, build_mosaic_poses,
     cluster_failure_reasons, cluster_score, edge_failure_reasons, mean_prediction_pose,
