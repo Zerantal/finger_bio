@@ -192,10 +192,10 @@ pub struct FrameStitchArgs {
     /// Use the legacy topology event extractor instead of RidgeMap topology.
     #[arg(long)]
     use_legacy_topology: bool,
-    /// Experimental: allow anchor-relative contact-blob constellations to
-    /// promote near-miss descriptor geometry edges.
+    /// Disable anchor-relative contact-blob promotion of near-miss descriptor
+    /// geometry edges. Contact-blob promotion is enabled by default.
     #[arg(long)]
-    enable_contact_blob_promotion: bool,
+    disable_contact_blob_promotion: bool,
     /// Path to TOML configuration file with measurement and acceptance parameters.
     #[arg(long)]
     params: Option<PathBuf>,
@@ -344,7 +344,7 @@ pub fn run_frame_stitch_command(arguments: &FrameStitchArgs) -> AppResult<()> {
         arguments.image_assisted,
         arguments.enable_combined_topology_promotion,
         topology_feature_source,
-        arguments.enable_contact_blob_promotion,
+        !arguments.disable_contact_blob_promotion,
         topology_polarity,
         arguments.topology_thinning,
         crate::common::DEFAULT_TOPOLOGY_THINNING_SCALE,
@@ -380,7 +380,7 @@ fn write_frame_stitch(
     image_assisted: bool,
     enable_combined_topology_promotion: bool,
     topology_feature_source: TopologyFeatureSource,
-    enable_contact_blob_promotion: bool,
+    contact_blob_promotion_enabled: bool,
     topology_polarity: TopologyPolarity,
     topology_thinning: TopologyThinningChoice,
     topology_thinning_scale: usize,
@@ -451,7 +451,7 @@ fn write_frame_stitch(
             topology_promotion_config(),
         );
     }
-    if enable_contact_blob_promotion {
+    if contact_blob_promotion_enabled {
         apply_contact_blob_corroboration(frames, &mut edges);
     }
     apply_component_pose_ridge_flow_promotion(frames, &mut edges, acceptance_config);
@@ -560,6 +560,7 @@ fn write_frame_stitch(
         topology_thinning,
         topology_thinning_scale,
         topology_feature_source,
+        contact_blob_promotion_enabled,
     )?;
     write_frame_stitch_report(output_dir, frames, &poses, &edges)?;
     write_frame_expansion_diagnostics(output_dir, frames, &poses, &edges)?;

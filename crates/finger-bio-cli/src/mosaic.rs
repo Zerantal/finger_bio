@@ -355,7 +355,7 @@ mod tests {
             descriptor_mode: DescriptorChoice::Random,
             image_assisted: false,
             enable_combined_topology_promotion: false,
-            enable_contact_blob_promotion: false,
+            disable_contact_blob_promotion: false,
             use_ridgemap_topology: false,
             use_legacy_topology: false,
             topology_thinning: TopologyThinningChoice::ZhangSuen,

@@ -174,6 +174,7 @@ pub(in crate::frames) fn write_frame_report(
     topology_thinning: TopologyThinningChoice,
     topology_thinning_scale: usize,
     topology_feature_source: TopologyFeatureSource,
+    contact_blob_promotion_enabled: bool,
 ) -> AppResult<()> {
     let components = connected_components(frames.len(), edges);
     let placed = poses.iter().filter(|pose| pose.is_some()).count();
@@ -236,6 +237,14 @@ pub(in crate::frames) fn write_frame_report(
             .count(),
         components.first().map_or(0, Vec::len),
         mean_foreground,
+    );
+    report.push_str(&format!(
+        "\ncontact_blob_promotion: {}\n",
+        yes_no(contact_blob_promotion_enabled)
+    ));
+    report = report.replace(
+        "`--enable-contact-blob-promotion` enables an experimental near-miss descriptor-geometry gate",
+        "Contact-blob promotion is enabled by default; `--disable-contact-blob-promotion` disables the experimental near-miss descriptor-geometry gate",
     );
     report = report.replace(
         "- hypothesis-inliers.csv\n",

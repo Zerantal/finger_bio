@@ -180,7 +180,7 @@ pub(super) fn run_simulation(
         );
     }
     let mut contact_blob_promotion_audit = vec![ContactBlobPromotionAudit::default(); edges.len()];
-    if options.enable_contact_blob_promotion {
+    if !options.disable_contact_blob_promotion {
         apply_contact_blob_promotion(&patches, &mut edges, &mut contact_blob_promotion_audit);
     }
     apply_accepted_edge_ridge_refinement(&patches, &mut edges, &contact_blob_promotion_audit);

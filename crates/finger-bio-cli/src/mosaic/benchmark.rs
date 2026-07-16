@@ -353,8 +353,8 @@ fn push_mosaic_options(tokens: &mut Vec<String>, options: &MosaicOptions) {
     );
     push_flag(
         tokens,
-        "--enable-contact-blob-promotion",
-        options.enable_contact_blob_promotion,
+        "--disable-contact-blob-promotion",
+        options.disable_contact_blob_promotion,
     );
     push_flag(
         tokens,
@@ -581,7 +581,7 @@ fn shell_command_lines(tokens: &[String]) -> String {
     const VALUELESS_FLAGS: &[&str] = &[
         "--image-assisted",
         "--enable-combined-topology-promotion",
-        "--enable-contact-blob-promotion",
+        "--disable-contact-blob-promotion",
         "--use-ridgemap-topology",
         "--use-legacy-topology",
         "--no-foreground-mask",

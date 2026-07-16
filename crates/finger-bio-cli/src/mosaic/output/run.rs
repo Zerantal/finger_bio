@@ -178,7 +178,7 @@ pub(in crate::mosaic) fn write_report(
             .filter(|edge| edge.topology_anchor_confirmed)
             .count(),
         yes_no(options.enable_combined_topology_promotion),
-        yes_no(options.enable_contact_blob_promotion),
+        yes_no(!options.disable_contact_blob_promotion),
         if options.use_legacy_topology {
             "legacy"
         } else {

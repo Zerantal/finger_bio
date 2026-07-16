@@ -86,10 +86,10 @@ pub struct MosaicOptions {
     /// support to promote otherwise rejected descriptor-only edges.
     #[arg(long)]
     pub(super) enable_combined_topology_promotion: bool,
-    /// Experimental: allow anchor-relative contact-blob constellations to
-    /// promote near-miss descriptor geometry edges.
+    /// Disable anchor-relative contact-blob promotion of near-miss descriptor
+    /// geometry edges. Contact-blob promotion is enabled by default.
     #[arg(long)]
-    pub(super) enable_contact_blob_promotion: bool,
+    pub(super) disable_contact_blob_promotion: bool,
     /// Compatibility alias: RidgeMap topology is now the default.
     #[arg(long)]
     pub(super) use_ridgemap_topology: bool,
